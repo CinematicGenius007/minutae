@@ -867,6 +867,13 @@ pub async fn dismiss_dictation_hud(app: AppHandle) -> R<()> {
 }
 
 #[tauri::command]
+pub async fn finish_dictation(app: AppHandle) -> R<()> {
+    crate::dictation::hud_request(&app, crate::dictation::HudCommand::Finish)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
 pub async fn dismiss_dictation_error(app: AppHandle) -> R<()> {
     crate::dictation::hud_request(&app, crate::dictation::HudCommand::DismissError)
         .await

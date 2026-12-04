@@ -299,6 +299,16 @@ impl DictationController {
         self.press(Some(HotkeyMode::Toggle));
     }
 
+    /// Stop listening and type what was heard, in either mode (the pill's ✓).
+    /// Does nothing unless listening. Stops the mic, so call it off the main thread.
+    pub fn finish(&self) {
+        let mut inner = self.shared.lock();
+        // `stop_and_process` expects Listening; in any other phase it would wedge it.
+        if matches!(inner.phase, Phase::Listening(_)) && !self.shared.is_cancelled() {
+            self.shared.stop_and_process(&mut inner, Instant::now());
+        }
+    }
+
     pub fn retry(&self) {
         let mut inner = self.shared.lock();
         if matches!(inner.phase, Phase::Error) {
