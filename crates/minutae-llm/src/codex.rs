@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::LlmTransport;
 use crate::subprocess::{
-    COMMON_PATTERNS, ErrorClassifier, SubprocessOutput, SubprocessRunner, known_locations,
-    resolve_binary, resolve_with_fallbacks, scratch_dir,
+    COMMON_PATTERNS, ErrorClassifier, SearchEnv, SubprocessOutput, SubprocessRunner,
+    format_not_found, resolve_explicit, resolve_in_env, scratch_dir,
 };
 use crate::types::{Availability, LlmError, Request, Response, transport_id};
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,7 @@ const PATTERNS: &[(&str, FailureKind)] = &[
 pub struct CodexTransport {
     model: String,
     binary: Option<PathBuf>,
+    searched: Vec<PathBuf>,
     runner: SubprocessRunner,
     classifier: ErrorClassifier,
 }
@@ -126,13 +127,26 @@ impl CodexTransport {
     }
 
     pub fn with_binary(model: Option<&str>, binary: Option<PathBuf>) -> Self {
-        let binary = match binary {
-            Some(b) => b.to_str().and_then(|s| resolve_binary(s, None)),
-            None => resolve_with_fallbacks("codex", &known_locations("codex", &[".codex/bin"])),
+        let env = SearchEnv::from_system();
+        let res = match binary {
+            Some(b) => resolve_explicit(&b, &env),
+            None => resolve_in_env("codex", &[".codex/bin"], &env),
         };
         Self {
             model: model.unwrap_or("").trim().to_string(),
-            binary,
+            binary: res.binary,
+            searched: res.searched,
+            runner: SubprocessRunner::default(),
+            classifier: ErrorClassifier::new(PATTERNS).registering(COMMON_PATTERNS),
+        }
+    }
+
+    pub fn with_env(model: Option<&str>, env: &SearchEnv) -> Self {
+        let res = resolve_in_env("codex", &[".codex/bin"], env);
+        Self {
+            model: model.unwrap_or("").trim().to_string(),
+            binary: res.binary,
+            searched: res.searched,
             runner: SubprocessRunner::default(),
             classifier: ErrorClassifier::new(PATTERNS).registering(COMMON_PATTERNS),
         }
@@ -140,6 +154,10 @@ impl CodexTransport {
 
     pub fn binary_path(&self) -> Option<&PathBuf> {
         self.binary.as_ref()
+    }
+
+    pub fn searched_locations(&self) -> &[PathBuf] {
+        &self.searched
     }
 
     /// The model calls will use: the configured one, else the auto-selected one
@@ -157,7 +175,10 @@ impl CodexTransport {
             return Ok(vec![self.model.clone()]);
         }
         let Some(binary) = &self.binary else {
-            return Err(LlmError::not_installed("codex was not found"));
+            return Err(LlmError::not_installed(format_not_found(
+                "codex",
+                &self.searched,
+            )));
         };
         let mut cache = DISCOVERY.lock().await;
         let fresh = cache.iter().any(|d| {
@@ -354,7 +375,10 @@ impl LlmTransport for CodexTransport {
 
     async fn complete(&self, req: &Request) -> Result<Response, LlmError> {
         let Some(binary) = &self.binary else {
-            return Err(LlmError::not_installed("codex was not found"));
+            return Err(LlmError::not_installed(format_not_found(
+                "codex",
+                &self.searched,
+            )));
         };
         let auto = self.model.is_empty();
         let candidates = self.candidates().await?;

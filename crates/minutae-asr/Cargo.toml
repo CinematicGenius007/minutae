@@ -35,5 +35,6 @@ libc = "0.2"
 whisper-rs = { version = "0.16", features = ["metal"] }
 
 [dev-dependencies]
+minutae-core = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["net"] }

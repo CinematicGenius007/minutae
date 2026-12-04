@@ -210,6 +210,8 @@ mod tests {
 
     #[test]
     fn failure_mapping() {
+        use minutae_core::platform_errors::contains_raw_platform_code;
+
         assert_eq!(
             AsrError::ModelMissing("base".into()).to_failure().kind,
             FailureKind::ModelMissing
@@ -218,5 +220,17 @@ mod tests {
             AsrError::Cancelled.to_failure().kind,
             FailureKind::Cancelled
         );
+        let variants = [
+            AsrError::ModelMissing("small".into()),
+            AsrError::Io(std::io::Error::other("OSStatus 2003329396")),
+            AsrError::Download("HRESULT 0x80070005".into()),
+            AsrError::Audio("OSStatus 560947818".into()),
+            AsrError::Whisper("0x88890004".into()),
+            AsrError::Cancelled,
+        ];
+        for err in variants {
+            let f = err.to_failure();
+            assert!(!contains_raw_platform_code(&f.message), "{}", f.message);
+        }
     }
 }

@@ -1158,10 +1158,12 @@ mod tests {
             sys.push(at, &silence(0.1));
             at += S as u64 / 10;
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !got.lock().unwrap().iter().any(|c| c.is_final) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(
+            minutae_core::test_util::wait_until(Duration::from_secs(5), || {
+                got.lock().unwrap().iter().any(|c| c.is_final)
+            }),
+            "timed out waiting for a final caption"
+        );
         let stats = engine.stop();
         let got = got.lock().unwrap();
         let fin = got.iter().find(|c| c.is_final).expect("a final caption");
@@ -1198,7 +1200,12 @@ mod tests {
             mic.push(at, &tone(1.0));
             at += S as u64;
         }
-        std::thread::sleep(Duration::from_millis(800));
+        assert!(
+            minutae_core::test_util::wait_until(Duration::from_secs(5), || {
+                *t.calls.lock().unwrap() >= 1
+            }),
+            "worker never processed a slow window"
+        );
         let stats = engine.stop();
         assert!(stats.windows >= 16, "{stats:?}");
         assert!(stats.dropped >= 10, "old windows dropped: {stats:?}");

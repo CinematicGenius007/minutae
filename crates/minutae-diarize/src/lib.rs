@@ -150,9 +150,22 @@ mod tests {
 
     #[test]
     fn failures() {
+        use minutae_core::platform_errors::contains_raw_platform_code;
+
         assert_eq!(
             DiarizeError::ModelMissing.to_failure().kind,
             FailureKind::ModelMissing
         );
+        let variants = [
+            DiarizeError::ModelMissing,
+            DiarizeError::Io(std::io::Error::other("OSStatus 2003329396")),
+            DiarizeError::Download("HRESULT 0x80070005".into()),
+            DiarizeError::Audio("OSStatus 560947818".into()),
+            DiarizeError::Engine("0x88890004".into()),
+        ];
+        for err in variants {
+            let f = err.to_failure();
+            assert!(!contains_raw_platform_code(&f.message), "{}", f.message);
+        }
     }
 }

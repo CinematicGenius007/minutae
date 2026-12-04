@@ -6,7 +6,10 @@
 
 pub mod dictation;
 pub mod paths;
+pub mod platform_errors;
 pub mod settings;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
