@@ -211,6 +211,7 @@ export interface AppSettings {
   dictationHotkey: string; dictationMode: "hold" | "toggle"; tidyDictation: boolean; keepDictationAudio: boolean;
   dictationDefaultShape: ShapePreset | null; dictationShapeEdits: Partial<Record<ShapePreset, ShapeEdits>>;
   dictationAppRules: DictationAppRule[]; dictationStartSound: boolean;
+  dictationModelIdleUnloadMinutes: number;
   dictationRetentionDays: number | null; vocabulary: string[]; deleteAudioAfterDays: number | null; recordingsPath: string | null;
 }
 

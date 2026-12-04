@@ -167,7 +167,7 @@ let settings: AppSettings = {
   dictationDefaultShape: null, dictationShapeEdits: {}, dictationStartSound: false,
   dictationAppRules: empty ? [] : mockApps.slice(0, 4).map(({ app, displayName, suggestedPreset }) =>
     ({ app, displayName, preset: suggestedPreset ?? "tidy" })),
-  dictationRetentionDays: null, vocabulary: ["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"], deleteAudioAfterDays: 30, recordingsPath: null,
+  dictationModelIdleUnloadMinutes: 30, dictationRetentionDays: null, vocabulary: ["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"], deleteAudioAfterDays: 30, recordingsPath: null,
 };
 
 const groups: DayGroup[] = [

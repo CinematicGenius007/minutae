@@ -7,6 +7,7 @@ pub mod dictation;
 mod dictation_sound;
 pub mod dto;
 pub mod meeting_content;
+mod model_warmth;
 pub mod models;
 pub mod pipeline;
 pub mod platform;

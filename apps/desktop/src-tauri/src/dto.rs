@@ -1261,6 +1261,7 @@ mod tests {
                 "dictationStartSound",
                 "keepDictationAudio",
                 "dictationRetentionDays",
+                "dictationModelIdleUnloadMinutes",
                 "vocabulary",
                 "deleteAudioAfterDays",
                 "recordingsPath",
@@ -1268,6 +1269,7 @@ mod tests {
         );
         let v = serde_json::to_value(AppSettings::default()).unwrap();
         assert!(v["dictationRetentionDays"].is_null());
+        assert_eq!(v["dictationModelIdleUnloadMinutes"], 30);
         assert_eq!(
             v["transportOrder"],
             serde_json::json!(["codexCli", "ollama", "grokCli"])

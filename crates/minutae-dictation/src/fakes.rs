@@ -75,6 +75,7 @@ impl AudioSource for FakeAudio {
 
 /// Returns a fixed transcript (or error) after an optional delay.
 pub struct FakeSpeech {
+    pub prepares: Mutex<u32>,
     pub result: Mutex<Result<String, String>>,
     pub delay: Duration,
     pub calls: Mutex<Vec<(usize, Vec<String>)>>,
@@ -87,6 +88,7 @@ impl FakeSpeech {
 
     pub fn with_delay(text: &str, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
+            prepares: Mutex::new(0),
             result: Mutex::new(Ok(text.into())),
             delay,
             calls: Mutex::new(vec![]),
@@ -95,6 +97,7 @@ impl FakeSpeech {
 
     pub fn failing(message: &str) -> Arc<Self> {
         Arc::new(Self {
+            prepares: Mutex::new(0),
             result: Mutex::new(Err(message.into())),
             delay: Duration::ZERO,
             calls: Mutex::new(vec![]),
@@ -108,6 +111,11 @@ impl FakeSpeech {
 
 #[async_trait]
 impl SpeechToText for FakeSpeech {
+    fn prepare(&self) -> bool {
+        *self.prepares.lock().unwrap() += 1;
+        false
+    }
+
     async fn transcribe(
         &self,
         samples: &[f32],

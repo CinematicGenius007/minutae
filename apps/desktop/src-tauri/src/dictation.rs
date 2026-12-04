@@ -108,6 +108,7 @@ pub struct WhisperStt {
     pub settings: Arc<RwLock<AppSettings>>,
     pub models: ModelManager,
     pub cache: Arc<TranscriberCache>,
+    warmer: crate::model_warmth::ModelWarmer,
 }
 
 /// The configured model when it is tiny/base and installed, else the smallest installed one.
@@ -128,6 +129,10 @@ pub fn dictation_model(models: &ModelManager, preferred: WhisperModel) -> Option
 
 #[async_trait]
 impl SpeechToText for WhisperStt {
+    fn prepare(&self) -> bool {
+        self.warmer.request()
+    }
+
     async fn transcribe(
         &self,
         samples: &[f32],
@@ -162,14 +167,114 @@ impl SpeechToText for WhisperStt {
     }
 }
 
+struct DictationModelLifecycle {
+    app: AppHandle,
+    held: Arc<Mutex<Option<Arc<minutae_asr::WhisperTranscriber>>>>,
+}
+
+#[async_trait]
+impl crate::model_warmth::ModelLifecycle for DictationModelLifecycle {
+    fn enabled(&self) -> bool {
+        !crate::shell::is_quitting()
+            && !self
+                .app
+                .state::<AppState>()
+                .settings()
+                .dictation_hotkey
+                .trim()
+                .is_empty()
+    }
+    fn is_warm(&self) -> bool {
+        let st = self.app.state::<AppState>();
+        let settings = st.settings();
+        dictation_model(&st.models, settings.whisper_model)
+            .is_some_and(|model| st.transcribers.is_loaded(model))
+    }
+    fn busy(&self) -> bool {
+        self.app
+            .state::<AppState>()
+            .dictation
+            .get()
+            .is_some_and(|c| {
+                matches!(
+                    c.state(),
+                    minutae_dictation::DictationState::Listening
+                        | minutae_dictation::DictationState::Processing
+                        | minutae_dictation::DictationState::Inserting
+                )
+            })
+    }
+    fn idle_timeout(&self) -> Duration {
+        Duration::from_secs(
+            u64::from(
+                self.app
+                    .state::<AppState>()
+                    .settings()
+                    .dictation_model_idle_unload_minutes,
+            ) * 60,
+        )
+    }
+    async fn preload(&self) -> anyhow::Result<()> {
+        let app = self.app.clone();
+        let held = self.held.clone();
+        tokio::task::spawn_blocking(move || {
+            let st = app.state::<AppState>();
+            let Some(model) = dictation_model(&st.models, st.settings().whisper_model) else {
+                return Ok(());
+            };
+            let transcriber = st
+                .transcribers
+                .get(&st.models, model)
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            let started = std::time::Instant::now();
+            let warm = transcriber.is_loaded();
+            let result = transcriber.preload();
+            tracing::info!(name: "dictation.model_preload", stage = "dictation.model_preload", model = ?model, model_warm = warm, duration_ms = started.elapsed().as_millis() as u64, ok = result.is_ok());
+            result?;
+            let old = held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(transcriber.clone());
+            if let Some(old) = old
+                && !Arc::ptr_eq(&old, &transcriber)
+            {
+                old.unload();
+            }
+            Ok(())
+        })
+        .await?
+    }
+    async fn unload(&self) {
+        let held = self.held.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            if let Some(t) = held.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                t.unload();
+                tracing::info!(name: "dictation.model_unloaded", stage = "dictation.model_unloaded", "idle dictation model unloaded");
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error, "dictation model unload failed");
+        }
+    }
+}
+
 pub fn init(app: &AppHandle, rt: tokio::runtime::Handle) {
     let st = app.state::<AppState>();
+    let warmer = crate::model_warmth::ModelWarmer::start(
+        Arc::new(DictationModelLifecycle {
+            app: app.clone(),
+            held: Arc::new(Mutex::new(None)),
+        }),
+        &rt,
+    );
     let deps = DictationDeps {
         audio: Arc::new(MicSource::new(st.settings.clone())),
         stt: Arc::new(WhisperStt {
             settings: st.settings.clone(),
             models: st.models.clone(),
             cache: st.transcribers.clone(),
+            warmer,
         }),
         inserter: Arc::new(SystemInserter::default()),
         apps: Arc::new(SystemAppIdentityLookup),

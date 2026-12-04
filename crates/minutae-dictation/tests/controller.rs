@@ -750,3 +750,15 @@ fn legacy_default_processing_keeps_spoken_punctuation_when_tidy_is_off() {
         minutae_dictation::postprocess::process(raw, false, &vocabulary)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn cold_key_down_requests_model_without_waiting_for_asr() {
+    let r = rig("hello");
+    assert_eq!(*r.stt.prepares.lock().unwrap(), 0);
+    r.ctl.key_down();
+    assert_eq!(*r.stt.prepares.lock().unwrap(), 1);
+    assert_eq!(r.audio.starts(), 1);
+    assert_eq!(r.stt.calls(), 0);
+    assert_eq!(r.ctl.state(), DictationState::Listening);
+    r.ctl.cancel();
+}

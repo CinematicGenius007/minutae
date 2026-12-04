@@ -245,3 +245,21 @@ Browser fixtures use `?state=listening|processing|inserted|inserted-no-undo|copi
 `copied-secure`, `error-transcription`, `error-retry` and `error-insertion`. Browser
 previews simulate the shape editor's design sample. The native Rust command processes
 arbitrary samples.
+
+## Dictation model residency and latency logs
+
+`AppSettings.dictationModelIdleUnloadMinutes` defaults to 30; zero keeps the model resident.
+There is no UI control yet. A configured dictation shortcut requests background warming after
+window creation, and each dictation start requests warming alongside capture. The idle timer
+checks every 30 seconds and never unloads during dictation. Existing meetings may retain a
+reference to an in-use Whisper context until transcription completes.
+
+Log events `dictation.key_up`, `dictation.asr_done`, `dictation.postprocess_done`, and
+`dictation.insert_done` share a `session` and `model_warm` (measured at capture start).
+The stable event name is also emitted as `stage` for text log readers.
+Completion events include `duration_ms` for the stage and `since_key_up_ms` for cumulative
+latency, including capture finalization. Toggle/timeout stops use the same release marker.
+`meeting.stop`, `meeting.transcript_done`, and `meeting.summary_done` share `meeting_id`;
+completion events include stage `duration_ms` and `since_stop_ms` from the persisted recording
+end time (wall clock, including queue time; absent for imports without an end time).
+These logs contain timing metadata, never dictated text.

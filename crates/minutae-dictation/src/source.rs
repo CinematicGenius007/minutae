@@ -25,6 +25,12 @@ pub trait AudioSource: Send + Sync {
 /// executor (e.g. `spawn_blocking`) inside the implementation.
 #[async_trait]
 pub trait SpeechToText: Send + Sync {
+    /// Request background model loading before capture. Returns whether it was already warm.
+    /// Must never wait for the model.
+    fn prepare(&self) -> bool {
+        false
+    }
+
     /// `vocabulary` is the user's word list, for use as a prompt/bias.
     /// Stop the transcription when `cancel` is set.
     async fn transcribe(

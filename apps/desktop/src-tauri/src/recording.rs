@@ -258,6 +258,7 @@ pub async fn stop(app: &AppHandle) -> Result<MeetingId, String> {
             drop(guard);
             return signal.wait().await;
         }
+        tracing::info!(name: "meeting.stop", stage = "meeting.stop", meeting_id = %r.meeting.id);
         r.phase = RecordingPhase::Stopping;
         (
             r.handle.clone(),
