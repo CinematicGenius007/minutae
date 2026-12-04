@@ -13,6 +13,7 @@ Local-first meeting recorder + dictation app for **macOS, Windows and Linux**. I
 | `docs/IPC.md` | UI ↔ Rust contract (code in `apps/desktop/src/lib/{types,api,mock}.ts`) |
 | `docs/REDESIGN.md` §1, §4, §5 | Decisions, screen list, behaviour (§2–3, §6–7 are superseded) |
 | `docs/ROADMAP.md` | What was built, by whom, status |
+| `docs/accuracy.md` | Speech-to-text bench method, keep rule for changing ASR defaults, results |
 | `docs/RELEASE.md` | Zero-cost release: self-signed macOS identity, Scoop, update channels |
 | `docs/install/`, `docs/agents/INSTALL.md` | User install guides; the brief for agents installing Minutae for someone |
 
@@ -38,6 +39,7 @@ crates/
   minutae-llm            transport router (codex-cli, grok-cli, ollama, api), summaries, ask
   minutae-dictation      hotkey state machine, post-processing, text insertion
   minutae-search         retrieval for "Ask"
+  minutae-bench          ASR accuracy/latency bench (WER, CER, silent insertions, paired bootstrap)
 ```
 
 ## Commands
