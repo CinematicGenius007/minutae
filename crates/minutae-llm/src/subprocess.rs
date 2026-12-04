@@ -596,11 +596,7 @@ pub fn resolve_explicit(spec: &Path, env: &SearchEnv) -> BinaryResolution {
 
 /// Resolves `name` by searching `env.path` first and then common install locations in `env`.
 /// Records every directory tried so callers can report where they looked on failure.
-pub fn resolve_in_env(
-    name: &str,
-    extra_home_dirs: &[&str],
-    env: &SearchEnv,
-) -> BinaryResolution {
+pub fn resolve_in_env(name: &str, extra_home_dirs: &[&str], env: &SearchEnv) -> BinaryResolution {
     if name.contains('/') || name.contains('\\') || name.is_empty() {
         return BinaryResolution {
             binary: None,
@@ -726,7 +722,7 @@ pub fn known_locations_in(name: &str, extra_home_dirs: &[&str], env: &SearchEnv)
             push_unique(&mut out, home.join(d).join(name));
         }
     }
-    let npmrc = env.home.as_deref().and_then(npmrc_prefix);
+    // ~/.npmrc is never read: it often holds registry auth tokens (Rule 7).
     #[cfg(windows)]
     {
         if let Some(appdata) = &env.appdata {
@@ -746,7 +742,7 @@ pub fn known_locations_in(name: &str, extra_home_dirs: &[&str], env: &SearchEnv)
                     .join(name),
             );
         }
-        for prefix in env.npm_prefix.iter().chain(npmrc.iter()) {
+        for prefix in env.npm_prefix.iter() {
             push_unique(&mut out, prefix.join(name));
             push_unique(&mut out, prefix.join("bin").join(name));
         }
@@ -765,7 +761,7 @@ pub fn known_locations_in(name: &str, extra_home_dirs: &[&str], env: &SearchEnv)
         for dir in &env.unix_system_bins {
             push_unique(&mut out, dir.join(name));
         }
-        for prefix in env.npm_prefix.iter().chain(npmrc.iter()) {
+        for prefix in env.npm_prefix.iter() {
             push_unique(&mut out, prefix.join("bin").join(name));
         }
         if let Some(home) = &env.home {
@@ -778,33 +774,6 @@ pub fn known_locations_in(name: &str, extra_home_dirs: &[&str], env: &SearchEnv)
         }
     }
     out
-}
-
-/// Reads `prefix=...` from `<home>/.npmrc` if present.
-fn npmrc_prefix(home: &Path) -> Option<PathBuf> {
-    let content = std::fs::read_to_string(home.join(".npmrc")).ok()?;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("prefix") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(val) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let val = val.trim().trim_matches('"').trim_matches('\'');
-        if val.is_empty() {
-            continue;
-        }
-        if let Some(sub) = val.strip_prefix("~/") {
-            return Some(home.join(sub));
-        }
-        return Some(PathBuf::from(val));
-    }
-    None
 }
 
 /// Candidate `bin` directories managed by nvm, in priority order:
@@ -863,7 +832,10 @@ fn parse_node_version(name: &str) -> Option<(u64, u64, u64)> {
     let stripped = name.strip_prefix('v').unwrap_or(name);
     let mut parts = stripped.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
     let patch = parts
         .next()
         .and_then(|p| p.split('-').next()?.parse::<u64>().ok())
@@ -1256,10 +1228,7 @@ pub(crate) mod tests {
         SearchEnv {
             path: Some(OsString::from("/usr/bin:/bin")),
             home: Some(root.join("home")),
-            unix_system_bins: vec![
-                root.join("opt-homebrew-bin"),
-                root.join("usr-local-bin"),
-            ],
+            unix_system_bins: vec![root.join("opt-homebrew-bin"), root.join("usr-local-bin")],
             ..SearchEnv::default()
         }
     }
@@ -1317,16 +1286,16 @@ pub(crate) mod tests {
             assert_eq!(res.binary, Some(expected), "NPM_CONFIG_PREFIX/bin");
         }
 
-        // 4c. npm global prefix via ~/.npmrc
+        // 4c. ~/.npmrc is never read (it can hold auth tokens), even if it sets a prefix
         {
             let tmp = tempfile::tempdir().unwrap();
             let env = minimal_unix_env(tmp.path());
             let home = tmp.path().join("home");
             std::fs::create_dir_all(&home).unwrap();
-            std::fs::write(home.join(".npmrc"), "# comment\nprefix = ~/.npm-custom\n").unwrap();
-            let expected = make_fake_exe(&home.join(".npm-custom/bin"), cli);
+            std::fs::write(home.join(".npmrc"), "prefix = ~/.npm-custom\n").unwrap();
+            make_fake_exe(&home.join(".npm-custom/bin"), cli);
             let res = resolve_in_env(cli, &[], &env);
-            assert_eq!(res.binary, Some(expected), "~/.npmrc prefix");
+            assert_eq!(res.binary, None, "~/.npmrc must not be read");
         }
 
         // 5. ~/.bun/bin
