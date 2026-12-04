@@ -818,3 +818,20 @@ async fn silent_from_start_reports_microphone_failure_instead_of_no_speech() {
     assert_eq!(r.audio.stops(), 1);
     assert!(r.ins.inserted.lock().unwrap().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn finish_stops_a_held_dictation_and_types_it_once() {
+    let mut r = rig("hello");
+    r.ctl.finish(); // idle: nothing happens
+    assert_eq!(r.audio.stops(), 0);
+    r.ctl.key_down();
+    r.ctl.finish();
+    loop {
+        if let DictationEvent::Finished(_) = r.rx.recv().await.unwrap() {
+            break;
+        }
+    }
+    r.ctl.key_up(); // late release must not start or stop anything
+    assert_eq!(r.audio.stops(), 1);
+    assert_eq!(*r.ins.inserted.lock().unwrap(), ["Hello."]);
+}

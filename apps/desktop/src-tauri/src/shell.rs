@@ -282,12 +282,8 @@ fn hud_accepts_pointer(non_activating: bool, hud: &minutae_dictation::HudState) 
     use minutae_dictation::HudState;
     non_activating
         && match hud {
-            HudState::Error { .. } => true,
-            HudState::Idle
-            | HudState::Listening { .. }
-            | HudState::Processing
-            | HudState::Inserted { .. }
-            | HudState::Copied { .. } => false,
+            HudState::Error { .. } | HudState::Listening { .. } | HudState::Processing => true,
+            HudState::Idle | HudState::Inserted { .. } | HudState::Copied { .. } => false,
         }
 }
 
@@ -836,7 +832,7 @@ mod tray_tests {
         };
         assert_eq!(
             accepts(true),
-            [false, false, false, false, false, true, false, true, false]
+            [false, true, true, false, false, true, true, true, false]
         );
         assert_eq!(accepts(false), [false; 9]);
     }

@@ -235,7 +235,7 @@ for (const theme of THEMES) {
     for (const h of HUD_STATES) {
       test(`hud ${h.name}`, async ({ page }) => {
         await page.setViewportSize({ width: 480, height: 120 });
-        await open(page, theme, "/hud", h.name === "error" ? "os=macos" : undefined);
+        await open(page, theme, "/hud", "os=macos");
         await page.waitForFunction(() => "__minutaeMockEmit" in window);
         await settle(page); // lazy route + hud subscription
         await page.evaluate((p) => {

@@ -950,6 +950,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return r(undefined);
     }
     case "dismiss_dictation_hud": setMockHud({ state: "idle" }); return r(undefined);
+    case "finish_dictation":
+      if (mockHud.state === "listening") setMockHud({ state: "processing" });
+      return r(undefined);
     case "dismiss_dictation_error":
       if (mockHud.state === "error") setMockHud({ state: "idle" });
       return r(undefined);

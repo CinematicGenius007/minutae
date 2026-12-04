@@ -356,6 +356,7 @@ pub(crate) enum HudCommand {
     Switch(ShapePreset),
     Interaction { hovered: bool, focused: bool },
     Dismiss,
+    Finish,
     DismissError,
     Undo(uuid::Uuid),
     Fix,
@@ -406,6 +407,12 @@ fn handle_hud_request(
                 }
             }
             HudCommand::Dismiss => hide = true,
+            // Ignored unless listening, so a late click does nothing.
+            HudCommand::Finish => {
+                if matches!(hud, HudState::Listening { .. }) {
+                    send_key(app, DictationKey::Finish);
+                }
+            }
             // An error button or tray click queued during an error must never dismiss a
             // newer session.
             HudCommand::DismissError => hide = matches!(hud, HudState::Error { .. }),
@@ -709,6 +716,8 @@ pub enum DictationKey {
     Retry,
     /// `--toggle-dictation`: start or stop whatever the hotkey mode.
     Toggle,
+    /// Stop listening and type the text.
+    Finish,
 }
 
 /// Queue a key event for the dictation worker.
@@ -737,6 +746,7 @@ fn spawn_key_worker(app: &AppHandle) {
                         DictationKey::Up => c.key_up(),
                         DictationKey::Toggle => c.toggle(),
                         DictationKey::Cancel => c.finish_cancel(),
+                        DictationKey::Finish => c.finish(),
                         DictationKey::Shape(preset) => {
                             c.switch_shape(preset);
                         }

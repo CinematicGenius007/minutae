@@ -59,6 +59,11 @@ export default function HudWindow() {
     return () => clearInterval(t);
   }, [listening]);
 
+  // Only a window that can be clicked without stealing focus gets buttons.
+  const interactive = options.data?.capabilities.hudInteractive === true;
+  const finish = interactive ? () => { void api.finishDictation().catch(console.error); } : undefined;
+  const cancel = interactive ? () => { void api.dismissDictationHud().catch(console.error); } : undefined;
+
   return (
     <div className={s.hudStage} data-screen="hud" data-ready={String(subscribed && options.status !== "loading")}>
       {hud.state === "idle" ? null : hud.state === "listening" ? (
@@ -67,9 +72,12 @@ export default function HudWindow() {
           levels={levels}
           elapsedMs={elapsedMs}
           message={hud.handsFree ? "Listening hands-free" : "Listening"}
+          onFinish={finish}
+          onCancel={cancel}
+          escHint
         />
       ) : hud.state === "processing" ? (
-        <HudPill state="processing" />
+        <HudPill state="processing" onCancel={cancel} escHint />
       ) : hud.state === "inserted" ? (
         <HudPill state="inserted" words={hud.words} />
       ) : hud.state === "copied" ? (
