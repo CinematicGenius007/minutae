@@ -762,3 +762,59 @@ async fn cold_key_down_requests_model_without_waiting_for_asr() {
     assert_eq!(r.ctl.state(), DictationState::Listening);
     r.ctl.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn microphone_failure_keeps_recognized_text_and_reports_lost_audio() {
+    let mut r = rig("keep this prefix");
+    r.ctl.key_down();
+    let message = "Microphone stopped sending sound after 0:03; kept what was heard";
+    *r.audio.notice.lock().unwrap() = Some(message.into());
+    r.audio
+        .failed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    r.audio.set_level(0.0);
+    // Receive the terminal persistence event instead of sleeping before assertions.
+    let mut last_hud = None;
+    loop {
+        match r.rx.recv().await.unwrap() {
+            DictationEvent::Finished(_) => break,
+            DictationEvent::Hud(hud) => last_hud = Some(hud),
+            _ => {}
+        }
+    }
+    assert_eq!(*r.ins.inserted.lock().unwrap(), ["Keep this prefix."]);
+    assert_eq!(r.audio.stops(), 1);
+    assert_eq!(r.ctl.state(), DictationState::Error);
+    assert_eq!(
+        last_hud,
+        Some(HudState::Error {
+            message: message.into(),
+            fix_action: HudFixAction::MicrophoneSettings
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_from_start_reports_microphone_failure_instead_of_no_speech() {
+    let mut r = rig("");
+    r.ctl.key_down();
+    let message = "Microphone stopped sending sound after 0:00; kept what was heard";
+    *r.audio.notice.lock().unwrap() = Some(message.into());
+    r.audio
+        .failed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    r.audio.set_level(0.0);
+    loop {
+        if let DictationEvent::Hud(HudState::Error {
+            message: actual,
+            fix_action,
+        }) = r.rx.recv().await.unwrap()
+        {
+            assert_eq!(actual, message);
+            assert_eq!(fix_action, HudFixAction::MicrophoneSettings);
+            break;
+        }
+    }
+    assert_eq!(r.audio.stops(), 1);
+    assert!(r.ins.inserted.lock().unwrap().is_empty());
+}

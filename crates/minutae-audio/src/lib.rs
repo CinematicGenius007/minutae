@@ -22,7 +22,11 @@
 //!
 //! Problems during a recording (device unplugged, disk full) are reported live on
 //! [`RecordingHandle::events`]. A track whose device disappears is reopened on the
-//! current default device when possible.
+//! current default device when possible. Digital-zero microphone output is monitored
+//! throughout capture (including dictation), with one reopen attempt per recording.
+//! `mic-gaps.tsv` beside the WAV records each transition as tab-separated
+//! `since_sample`, `end_sample` (empty while unresolved), and recovery action;
+//! offsets are on the 16 kHz recording timeline, with pauses excluded.
 //!
 //! System audio and the call app: when [`CaptureConfig::system_app`] names the app on the
 //! call, macOS records only that app's audio (a Core Audio process tap on 14.4+,
@@ -36,6 +40,7 @@ mod level;
 #[cfg(target_os = "macos")]
 mod macos;
 mod resample;
+pub mod silence;
 mod target;
 mod wav;
 
@@ -222,6 +227,12 @@ pub enum CaptureEvent {
     /// with silence; reopening is retried every second.
     #[serde(rename_all = "camelCase")]
     TrackLost { track: Track, message: String },
+    /// Digital silence, possibly a hardware mute. Recording continues; emitted once
+    /// per silent run. `since_ms` is on the recording timeline, excluding pauses.
+    #[serde(rename_all = "camelCase")]
+    MicSilent { since_ms: u64, message: String },
+    /// Real microphone audio returned after a digitally silent run.
+    MicSoundReturned { message: String },
     /// Writing `track` to disk failed (disk full, permissions). That track has stopped
     /// recording; [`RecordingHandle::stop`] still stitches what was written and returns
     /// the error if it was the mic.
@@ -266,6 +277,7 @@ struct Source {
 enum Cmd {
     Stop,
     Reopen { track: Track, generation: u64 },
+    SilentMic,
 }
 
 impl Recorder {
@@ -289,6 +301,8 @@ impl Recorder {
         let (sys_src_tx, sys_src_rx) = mpsc::channel::<Source>();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+
+        *shared.mic_reopen.lock().unwrap() = Some(cmd_tx.clone());
 
         // cpal streams are not `Send` on every backend, so one thread owns them.
         let cfg = config.clone();
@@ -778,6 +792,17 @@ impl CaptureLoop {
                         self.reopen(track);
                     }
                 }
+                Ok(Cmd::SilentMic) => {
+                    // A digitally silent stream is still alive. Close it before the
+                    // single recovery attempt, but do not enter the retry loop.
+                    // Invalidate errors queued by the stream we are closing.
+                    self.mic.generation += 1;
+                    self.mic.lost = false;
+                    self.mic.stream = None;
+                    if let Err(e) = self.open(Track::Mic, Why::Reopen) {
+                        tracing::warn!(%e, "silent microphone reopen failed");
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     for track in [Track::Mic, Track::System] {
                         if self.slot(track).lost {
@@ -814,6 +839,9 @@ struct Shared {
     mic_meter: level::Meter,
     sys_meter: level::Meter,
     last_error: Mutex<Option<String>>,
+    mic_notice: Mutex<Option<String>>,
+    mic_failed: AtomicBool,
+    mic_reopen: Mutex<Option<mpsc::Sender<Cmd>>>,
     events: broadcast::Sender<CaptureEvent>,
     /// What the system track records right now (`None` = no system track).
     system_source: Mutex<Option<SystemSource>>,
@@ -828,6 +856,9 @@ impl Shared {
             mic_meter: level::Meter::default(),
             sys_meter: level::Meter::default(),
             last_error: Mutex::new(None),
+            mic_notice: Mutex::new(None),
+            mic_failed: AtomicBool::new(false),
+            mic_reopen: Mutex::new(None),
             events: broadcast::channel(EVENT_CAPACITY).0,
             system_source: Mutex::new(None),
         }
@@ -865,6 +896,21 @@ impl RecordingHandle {
     /// replayed ([`Self::last_stream_error`] keeps the latest stream error).
     pub fn events(&self) -> broadcast::Receiver<CaptureEvent> {
         self.shared.events.subscribe()
+    }
+
+    /// True while the microphone is silent after the single recovery attempt failed.
+    /// Resets when real audio returns; dictation uses this to save partial speech.
+    pub fn microphone_failed(&self) -> bool {
+        self.shared.mic_failed.load(Ordering::Relaxed)
+    }
+
+    /// Persistent notice for partial microphone audio, available after stop as well.
+    pub fn microphone_notice(&self) -> Option<String> {
+        self.shared
+            .mic_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Why system audio isn't being recorded (`None` = it is, or it wasn't requested).
@@ -1051,8 +1097,10 @@ fn run_writer(
     };
     let mut resampler = Resampler::new(src.rate, SAMPLE_RATE);
     let mut out = Vec::with_capacity(8192);
+    let mut raw = Vec::with_capacity(8192);
     let mut to_drop = 0u64;
     let mut more_sources = true;
+    let mut health = MicHealth::default();
     loop {
         // Decide before writing, counting what is still queued, so a writer that merely
         // fell behind is never padded (which would offset the track for good).
@@ -1070,19 +1118,30 @@ fn run_writer(
                 Align::Drop(n) => to_drop += n,
             }
         }
-        let got = drain(&mut src.consumer, &mut resampler, &mut out);
+        let got = drain(&mut src.consumer, &mut resampler, &mut out, &mut raw);
+        if track == Track::Mic && !shared.paused.load(Ordering::Relaxed) {
+            let skip = (to_drop * u64::from(src.rate) / u64::from(SAMPLE_RATE))
+                .min(raw.len() as u64) as usize;
+            health.observe(writer, shared, &raw[skip..], src.rate)?;
+        }
         write_block(writer, meter, tap, &out, &mut to_drop)?;
         if more_sources {
             match sources.try_recv() {
                 Ok(next) => {
                     // The old stream is gone; finish its ring, then continue on the new one.
-                    drain(&mut src.consumer, &mut resampler, &mut out);
+                    drain(&mut src.consumer, &mut resampler, &mut out, &mut raw);
+                    if track == Track::Mic && !shared.paused.load(Ordering::Relaxed) {
+                        let skip = (to_drop * u64::from(src.rate) / u64::from(SAMPLE_RATE))
+                            .min(raw.len() as u64) as usize;
+                        health.observe(writer, shared, &raw[skip..], src.rate)?;
+                    }
                     write_block(writer, meter, tap, &out, &mut to_drop)?;
                     out.clear();
                     resampler.flush(&mut out);
                     write_block(writer, meter, tap, &out, &mut to_drop)?;
                     resampler = Resampler::new(next.rate, SAMPLE_RATE);
                     src = next;
+                    health.awaiting_source = false;
                     continue;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -1108,9 +1167,130 @@ fn run_writer(
     Ok(())
 }
 
+/// Runs on the writer, never the realtime callback. Only actual input is inspected;
+/// clock-alignment padding must not be mistaken for digitally silent input. Inspect
+/// device-rate samples before resampling can filter quiet nonzero noise into zeros.
+#[derive(Default)]
+struct MicHealth {
+    detector: Option<(u32, silence::SilenceDetector)>,
+    recovery: silence::Recovery,
+    awaiting_source: bool,
+    silent_reported: bool,
+}
+
+impl MicHealth {
+    fn observe(
+        &mut self,
+        writer: &wav::ChunkWriter,
+        shared: &Shared,
+        samples: &[f32],
+        rate: u32,
+    ) -> Result<()> {
+        if self
+            .detector
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != rate)
+        {
+            self.detector = Some((rate, silence::SilenceDetector::new(rate)));
+        }
+        let detector = self
+            .detector
+            .as_mut()
+            .map(|(_, detector)| detector)
+            .expect("detector initialized");
+        let start = writer.total_samples();
+        let detected = detector
+            .feed_at(start * u64::from(rate) / u64::from(SAMPLE_RATE), samples)
+            .map(|s| s.since_sample * u64::from(SAMPLE_RATE) / u64::from(rate));
+        let now = shared
+            .clock
+            .active_samples(SAMPLE_RATE)
+            .max(start + samples.len() as u64 * u64::from(SAMPLE_RATE) / u64::from(rate));
+        let real =
+            !self.awaiting_source && samples.iter().any(|s| s.abs() >= silence::DIGITAL_ZERO);
+        let Some(action) = self.recovery.observe(now, detected, real) else {
+            return Ok(());
+        };
+        // Mark the first real sample, rather than the end of the callback block.
+        if action == silence::Action::Recovered
+            && let Some((_, end)) = &mut self.recovery.gap
+        {
+            *end = samples
+                .iter()
+                .position(|s| s.abs() >= silence::DIGITAL_ZERO)
+                .map(|offset| start + offset as u64 * u64::from(SAMPLE_RATE) / u64::from(rate));
+        }
+        let (since, end) = self.recovery.gap.expect("recovery has a gap");
+        let end_seconds = end.unwrap_or(now) / u64::from(SAMPLE_RATE);
+        let seconds = since / u64::from(SAMPLE_RATE);
+        let message = match action {
+            silence::Action::Recovered => format!(
+                "Microphone sound returned; audio from {}:{:02} to {}:{:02} was lost; kept what was heard",
+                seconds / 60,
+                seconds % 60,
+                end_seconds / 60,
+                end_seconds % 60
+            ),
+            _ => format!(
+                "Microphone stopped sending sound after {}:{:02}; kept what was heard",
+                seconds / 60,
+                seconds % 60
+            ),
+        };
+        *shared.mic_notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+        // Durable markers beside the WAV, including a pending/open-ended gap if
+        // capture stops before recovery completes. Times are 16 kHz sample offsets.
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(writer.gap_path())?;
+        writeln!(
+            file,
+            "{}\t{}\t{:?}",
+            since,
+            end.map(|v| v.to_string()).unwrap_or_default(),
+            action
+        )?;
+        if action == silence::Action::Recovered {
+            shared.mic_failed.store(false, Ordering::Relaxed);
+            self.silent_reported = false;
+            shared.emit(CaptureEvent::MicSoundReturned { message });
+        } else if !self.silent_reported {
+            self.silent_reported = true;
+            shared.emit(CaptureEvent::MicSilent {
+                since_ms: since * 1000 / u64::from(SAMPLE_RATE),
+                message,
+            });
+        }
+        if action == silence::Action::Reopen {
+            self.awaiting_source = true;
+            if let Some(tx) = shared
+                .mic_reopen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                let _ = tx.send(Cmd::SilentMic);
+            }
+        } else if action == silence::Action::Failed {
+            shared.mic_failed.store(true, Ordering::Relaxed);
+            // Continue observing the current source even after the attempt timed out.
+            self.awaiting_source = false;
+        }
+        Ok(())
+    }
+}
+
 /// Move everything readable from `ring` through the resampler into `out` (cleared first).
 /// Returns the number of input samples consumed.
-fn drain(ring: &mut rtrb::Consumer<f32>, resampler: &mut Resampler, out: &mut Vec<f32>) -> usize {
+fn drain(
+    ring: &mut rtrb::Consumer<f32>,
+    resampler: &mut Resampler,
+    out: &mut Vec<f32>,
+    raw: &mut Vec<f32>,
+) -> usize {
+    raw.clear();
     out.clear();
     let n = ring.slots();
     if n == 0 {
@@ -1120,6 +1300,8 @@ fn drain(ring: &mut rtrb::Consumer<f32>, resampler: &mut Resampler, out: &mut Ve
         return 0;
     };
     let (a, b) = chunk.as_slices();
+    raw.extend_from_slice(a);
+    raw.extend_from_slice(b);
     resampler.process(a, out);
     resampler.process(b, out);
     chunk.commit_all();
@@ -1244,6 +1426,169 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn mic_health_reopens_once_and_persists_gap_on_recovery() {
+        let d = tmpdir("digital-recovery");
+        let (clock, _) = manual_time();
+        let shared = Shared::new(level::Clock::with_source(clock));
+        let (tx, rx) = mpsc::channel();
+        *shared.mic_reopen.lock().unwrap() = Some(tx);
+        let mut writer = wav::ChunkWriter::new(&d, Track::Mic, 30).unwrap();
+        let mut health = MicHealth::default();
+        let speech: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.17).sin() * 0.2).collect();
+        health
+            .observe(&writer, &shared, &speech, SAMPLE_RATE)
+            .unwrap();
+        writer.write(&speech).unwrap();
+        health
+            .observe(&writer, &shared, &[0.0; 24_000], SAMPLE_RATE)
+            .unwrap();
+        writer.write_silence(24_000).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::SilentMic)));
+        assert!(!shared.mic_failed.load(Ordering::Relaxed));
+        // Leftover old-stream audio cannot confirm recovery.
+        health
+            .observe(&writer, &shared, &[0.1; 160], SAMPLE_RATE)
+            .unwrap();
+        assert_eq!(health.recovery.gap, Some((48_000, None)));
+        health.awaiting_source = false; // fake reopened source
+        health
+            .observe(&writer, &shared, &[0.1; 160], SAMPLE_RATE)
+            .unwrap();
+        writer.write(&[0.1; 160]).unwrap();
+        assert!(health.recovery.gap.unwrap().1.is_some());
+        assert!(
+            std::fs::read_to_string(d.join("mic-gaps.tsv"))
+                .unwrap()
+                .contains("Recovered")
+        );
+        health
+            .observe(&writer, &shared, &[0.0; 24_000], SAMPLE_RATE)
+            .unwrap();
+        assert!(shared.mic_failed.load(Ordering::Relaxed));
+        assert!(rx.try_recv().is_err(), "no second reopen");
+        writer.finish().unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn mic_health_fails_after_reopen_even_without_more_callbacks() {
+        let d = tmpdir("digital-failed");
+        let (clock, time) = manual_time();
+        let shared = Shared::new(level::Clock::with_source(clock));
+        let writer = wav::ChunkWriter::new(&d, Track::Mic, 30).unwrap();
+        let mut health = MicHealth::default();
+        advance(&time, 2000);
+        health
+            .observe(&writer, &shared, &[0.0; 32_000], SAMPLE_RATE)
+            .unwrap();
+        assert!(!shared.mic_failed.load(Ordering::Relaxed));
+        advance(&time, 2000);
+        health.observe(&writer, &shared, &[], SAMPLE_RATE).unwrap();
+        assert!(shared.mic_failed.load(Ordering::Relaxed));
+        assert!(
+            shared
+                .mic_notice
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains("0:00")
+        );
+        drop(writer);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn mic_health_recovers_after_failure_and_logs_later_silence_without_reopening() {
+        let d = tmpdir("digital-return-after-failure");
+        let (clock, time) = manual_time();
+        let shared = Shared::new(level::Clock::with_source(clock));
+        let mut events = shared.events.subscribe();
+        let (tx, rx) = mpsc::channel();
+        *shared.mic_reopen.lock().unwrap() = Some(tx);
+        let mut writer = wav::ChunkWriter::new(&d, Track::Mic, 30).unwrap();
+        let mut health = MicHealth::default();
+        health
+            .observe(&writer, &shared, &[0.0; 32_000], SAMPLE_RATE)
+            .unwrap();
+        writer.write_silence(32_000).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::SilentMic)));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CaptureEvent::MicSilent { since_ms: 0, .. })
+        ));
+        advance(&time, 4000);
+        health.observe(&writer, &shared, &[], SAMPLE_RATE).unwrap();
+        assert!(shared.mic_failed.load(Ordering::Relaxed));
+        assert!(
+            events.try_recv().is_err(),
+            "timeout must not repeat the notification or lose the track"
+        );
+        // Recovery must work even if no replacement source arrived before timeout.
+        health
+            .observe(&writer, &shared, &[0.0, 0.0, 0.1], SAMPLE_RATE)
+            .unwrap();
+        writer.write(&[0.0, 0.0, 0.1]).unwrap();
+        assert_eq!(health.recovery.gap, Some((0, Some(32_002))));
+        assert!(!shared.mic_failed.load(Ordering::Relaxed));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CaptureEvent::MicSoundReturned { .. })
+        ));
+        health
+            .observe(&writer, &shared, &[0.0; 24_000], SAMPLE_RATE)
+            .unwrap();
+        writer.write_silence(24_000).unwrap();
+        assert!(shared.mic_failed.load(Ordering::Relaxed));
+        assert!(rx.try_recv().is_err(), "no second reopen");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CaptureEvent::MicSilent { since_ms: 2000, .. })
+        ));
+        health
+            .observe(&writer, &shared, &[0.1], SAMPLE_RATE)
+            .unwrap();
+        assert_eq!(health.recovery.gap, Some((32_003, Some(56_003))));
+        assert!(!shared.mic_failed.load(Ordering::Relaxed));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CaptureEvent::MicSoundReturned { .. })
+        ));
+        assert!(events.try_recv().is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.join("mic-gaps.tsv")).unwrap(),
+            "0\t\tReopen\n0\t\tFailed\n0\t32002\tRecovered\n32003\t\tFailed\n32003\t56003\tRecovered\n"
+        );
+        writer.finish().unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn quiet_input_is_checked_before_resampling_and_padding() {
+        let d = tmpdir("quiet-input");
+        let (clock, time) = manual_time();
+        let shared = Shared::new(level::Clock::with_source(clock));
+        let mut events = shared.events.subscribe();
+        let samples: Vec<f32> = (0..144_000)
+            .map(|i| if i % 2 == 0 { 1e-6 } else { -1e-6 })
+            .collect();
+        let (source, producer) = feed(&samples, 48_000);
+        let (tx, rx) = mpsc::channel();
+        tx.send(source).unwrap();
+        drop((tx, producer));
+        advance(&time, 5000); // includes a real gap padded by the writer
+        shared.clock.freeze();
+        let mut writer = wav::ChunkWriter::new(&d, Track::Mic, 30).unwrap();
+        run_writer(Track::Mic, &mut writer, &rx, &shared, &mut None).unwrap();
+        assert!(
+            events.try_recv().is_err(),
+            "filtered noise and clock padding are not digital silence"
+        );
+        writer.finish().unwrap();
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

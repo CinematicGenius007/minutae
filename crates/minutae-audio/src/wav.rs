@@ -79,6 +79,13 @@ impl ChunkWriter {
         })
     }
 
+    pub(crate) fn gap_path(&self) -> PathBuf {
+        self.dir
+            .parent()
+            .expect("chunks directory")
+            .join("mic-gaps.tsv")
+    }
+
     pub fn total_samples(&self) -> u64 {
         self.total
     }
