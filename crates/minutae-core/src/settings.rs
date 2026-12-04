@@ -103,6 +103,8 @@ pub struct AppSettings {
     /// e.g. "Alt+Space" (macOS ⌥Space) / "Ctrl+Space"
     pub dictation_hotkey: String,
     pub dictation_mode: HotkeyMode,
+    /// Unload the dictation model after this idle period; zero keeps it resident.
+    pub dictation_model_idle_unload_minutes: u32,
     pub tidy_dictation: bool,
     /// None keeps the historical tidy toggle as the default.
     pub dictation_default_shape: Option<ShapePreset>,
@@ -148,6 +150,7 @@ impl Default for AppSettings {
                 "Control+Space".into()
             },
             dictation_mode: HotkeyMode::Hold,
+            dictation_model_idle_unload_minutes: 30,
             tidy_dictation: true,
             dictation_default_shape: None,
             dictation_shape_edits: BTreeMap::new(),
@@ -205,8 +208,24 @@ mod tests {
         let s: AppSettings = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert_eq!(s.appearance, Appearance::Dark);
         assert_eq!(s.dictation_retention_days, None);
+        assert_eq!(s.dictation_model_idle_unload_minutes, 30);
         assert_eq!(s.prompt_delay_seconds, 5);
         assert_eq!(s.echo_cancellation, EchoCancelMode::Auto);
+    }
+
+    #[test]
+    fn dictation_idle_timeout_round_trips_zero_and_custom_values() {
+        for minutes in [0, 5, u32::MAX] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "dictationModelIdleUnloadMinutes": minutes
+            }))
+            .unwrap();
+            assert_eq!(settings.dictation_model_idle_unload_minutes, minutes);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["dictationModelIdleUnloadMinutes"],
+                minutes
+            );
+        }
     }
 
     #[test]

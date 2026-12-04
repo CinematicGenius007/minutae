@@ -133,14 +133,15 @@ fn cancelled() -> Failure {
 }
 
 async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<(), Failure> {
+    let stage_started = std::time::Instant::now();
     let store = ctx.store().clone();
     let settings = host.settings();
-    if let Some(m) = store
+    let meeting = store
         .call(move |s| s.get_meeting(id))
         .await
-        .map_err(store_failure)?
-        && m.status != MeetingStatus::Processing
-    {
+        .map_err(store_failure)?;
+    let stopped_at = meeting.as_ref().and_then(|m| m.ended_at);
+    if meeting.is_some_and(|m| m.status != MeetingStatus::Processing) {
         store
             .call(move |s| s.set_meeting_status(id, MeetingStatus::Processing, None))
             .await
@@ -264,6 +265,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         })
         .await
         .map_err(store_failure)?;
+    tracing::info!(name: "meeting.transcript_done", stage = "meeting.transcript_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = stopped_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Transcribing, 1.0, None);
     ctx.enqueue(minutae_jobs::NewJob::new(
         JobKind::Diarize,
@@ -452,6 +454,7 @@ async fn summarize_step(
     id: MeetingId,
     refresh: bool,
 ) -> Result<(), Failure> {
+    let stage_started = std::time::Instant::now();
     let store = ctx.store().clone();
     let settings = host.settings();
     ctx.progress(Stage::Summarizing, 0.05, None);
@@ -560,6 +563,7 @@ async fn summarize_step(
         })
         .await
         .map_err(store_failure)?;
+    tracing::info!(name: "meeting.summary_done", stage = "meeting.summary_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = meeting.ended_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Summarizing, 1.0, None);
     if refresh {
         return Ok(());

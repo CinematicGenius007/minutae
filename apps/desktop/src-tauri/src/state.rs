@@ -58,6 +58,15 @@ pub struct TranscriberCache {
 }
 
 impl TranscriberCache {
+    /// A loading context is cold; inspecting warmth must never wait for its lock.
+    pub fn is_loaded(&self, model: WhisperModel) -> bool {
+        self.loaded
+            .try_lock()
+            .ok()
+            .and_then(|map| map.get(minutae_asr::model_info(model).name).cloned())
+            .is_some_and(|t| t.is_loaded())
+    }
+
     pub fn get(
         &self,
         models: &ModelManager,

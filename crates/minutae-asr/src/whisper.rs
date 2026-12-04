@@ -70,8 +70,9 @@ impl WhisperTranscriber {
         self.context().map(|_| ())
     }
 
+    /// Nonblocking: a context currently being loaded is reported as cold.
     pub fn is_loaded(&self) -> bool {
-        self.ctx.lock().map(|c| c.is_some()).unwrap_or(false)
+        self.ctx.try_lock().map(|c| c.is_some()).unwrap_or(false)
     }
 
     /// Free the model's memory; it is reloaded on the next call. A transcription that is
@@ -377,6 +378,14 @@ mod tests {
         assert!(matches!(err, AsrError::Cancelled), "{err:?}");
         assert!(t.unload_and_wait(std::time::Duration::from_secs(5)));
         assert!(!t.is_loaded());
+    }
+
+    #[test]
+    fn warmth_check_does_not_wait_for_model_loading() {
+        let t = WhisperTranscriber::new("missing-ggml-tiny.bin");
+        let loading = t.ctx.lock().unwrap();
+        assert!(!t.is_loaded());
+        drop(loading);
     }
 
     #[test]
