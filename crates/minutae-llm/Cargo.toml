@@ -27,5 +27,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
+minutae-core = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["net", "test-util"] }
 uuid.workspace = true

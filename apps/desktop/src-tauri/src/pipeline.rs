@@ -1001,20 +1001,15 @@ mod tests {
     }
 
     async fn wait_status(store: &Store, id: MeetingId, want: MeetingStatus) -> Meeting {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
+        minutae_core::test_util::wait_for_async(Duration::from_secs(10), || {
             let m = store.get_meeting(id).unwrap().unwrap();
-            if m.status == want {
-                return m;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "meeting stuck in {:?} ({:?})",
-                m.status,
-                m.failure
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            (m.status == want).then_some(m)
+        })
+        .await
+        .unwrap_or_else(|| {
+            let m = store.get_meeting(id).unwrap().unwrap();
+            panic!("meeting stuck in {:?} ({:?})", m.status, m.failure);
+        })
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1131,23 +1126,21 @@ mod tests {
             .enqueue(JobKind::Transcribe, json!({}), Some(id))
             .await
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !slow.started.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "transcription never started"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let t0 = std::time::Instant::now();
+        assert!(
+            minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+                slow.started.load(Ordering::SeqCst)
+            })
+            .await,
+            "transcription never started"
+        );
         assert!(runner.cancel(job).await.unwrap());
-        while !slow.saw_cancel.load(Ordering::SeqCst) {
-            assert!(
-                t0.elapsed() < Duration::from_secs(2),
-                "whisper kept running after the job was cancelled"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        assert!(
+            minutae_core::test_util::wait_until_async(Duration::from_secs(2), || {
+                slow.saw_cancel.load(Ordering::SeqCst)
+            })
+            .await,
+            "whisper kept running after the job was cancelled"
+        );
         let m = wait_status(&store, id, MeetingStatus::Failed).await;
         assert_eq!(m.failure.unwrap().kind, FailureKind::Cancelled);
         runner.shutdown().await;

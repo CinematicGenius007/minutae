@@ -5,12 +5,17 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+test-util = ["dep:tokio"]
+
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio.workspace = true

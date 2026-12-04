@@ -1123,14 +1123,11 @@ pub(crate) mod tests {
             .trim()
             .parse()
             .unwrap();
-        for _ in 0..40 {
+        minutae_core::test_util::wait_until_async(Duration::from_secs(2), || {
             // SAFETY: signal 0 only probes for existence.
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
+            unsafe { libc::kill(pid, 0) != 0 }
+        })
+        .await
     }
 
     #[cfg(unix)]
