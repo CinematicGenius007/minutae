@@ -1047,6 +1047,11 @@ mod tests {
                 .unwrap()
                 .contains("## Summary")
         );
+        // `Done` is stored before `summary_ready` fires, so wait for the notification.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while host.ready.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(host.ready.lock().unwrap().as_slice(), &[id]);
         assert_eq!(host.transcriber.calls(), 2, "both tracks transcribed");
         // Whisper usage row (free, on-device).
