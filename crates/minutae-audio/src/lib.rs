@@ -97,6 +97,63 @@ pub enum AudioError {
     Wav(#[from] hound::Error),
 }
 
+impl AudioError {
+    /// Plain-language failure for the UI. Translates known platform error codes
+    /// (macOS `OSStatus`, Windows `HRESULT`) and never exposes raw codes to the user;
+    /// keep `Display` / `Debug` in logs and diagnostics only.
+    pub fn to_failure(&self) -> minutae_core::Failure {
+        use minutae_core::platform_errors::failure_from_platform_text;
+        use minutae_core::{Failure, FailureKind};
+
+        match self {
+            AudioError::NoInputDevice => Failure {
+                kind: FailureKind::Unavailable,
+                message: "No microphone was found. Connect a microphone or choose one in Settings."
+                    .into(),
+                fix: None,
+            },
+            AudioError::PermissionDenied(raw) => {
+                if let Some(mut f) = failure_from_platform_text(raw) {
+                    f.kind = FailureKind::PermissionDenied;
+                    return f;
+                }
+                Failure {
+                    kind: FailureKind::PermissionDenied,
+                    message: "Minutae isn't allowed to use the microphone. Allow it in System Settings → Privacy.".into(),
+                    fix: Some("Open System Settings".into()),
+                }
+            }
+            AudioError::Device(raw) => failure_from_platform_text(raw).unwrap_or_else(|| Failure {
+                kind: FailureKind::Unavailable,
+                message: "The audio device couldn't be started. Check your microphone or speakers and try again.".into(),
+                fix: None,
+            }),
+            AudioError::Unsupported(raw) => {
+                failure_from_platform_text(raw).unwrap_or_else(|| Failure {
+                    kind: FailureKind::Unavailable,
+                    message: "System audio capture isn't available on this device.".into(),
+                    fix: None,
+                })
+            }
+            AudioError::Corrupt(_) => Failure {
+                kind: FailureKind::Io,
+                message: "The recording file couldn't be read.".into(),
+                fix: None,
+            },
+            AudioError::Stopped => Failure {
+                kind: FailureKind::Unavailable,
+                message: "The recording has already stopped.".into(),
+                fix: None,
+            },
+            AudioError::Io(_) | AudioError::Wav(_) => Failure {
+                kind: FailureKind::Io,
+                message: "Minutae couldn't read or write the recording file.".into(),
+                fix: None,
+            },
+        }
+    }
+}
+
 pub type Result<T, E = AudioError> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1536,5 +1593,35 @@ mod tests {
         assert!(tracks.duration_ms >= 1_000, "{tracks:?}");
         assert!(!needs_recovery(&d));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn audio_error_to_failure_never_exposes_raw_platform_codes() {
+        use minutae_core::platform_errors::contains_raw_platform_code;
+
+        let samples: Vec<AudioError> = vec![
+            AudioError::NoInputDevice,
+            AudioError::Device("AudioHardwareCreateProcessTap failed (OSStatus 2003329396)".into()),
+            AudioError::Device("AudioDeviceStart failed (OSStatus 560947818)".into()),
+            AudioError::Device("CoreAudio failed (OSStatus 561017449)".into()),
+            AudioError::Device("WASAPI error: HRESULT 0x88890004".into()),
+            AudioError::Device("unknown error 0xDEADBEEF".into()),
+            AudioError::PermissionDenied("ScreenCaptureKit failed (OSStatus -3801)".into()),
+            AudioError::PermissionDenied("HRESULT 0x80070005 E_ACCESSDENIED".into()),
+            AudioError::Unsupported("HRESULT 0x88890008".into()),
+            AudioError::Corrupt(PathBuf::from("/tmp/bad.wav")),
+            AudioError::Stopped,
+            AudioError::Io(std::io::Error::other("OSStatus 2003329396")),
+            AudioError::Wav(hound::Error::FormatError("0x88890004")),
+        ];
+        for err in samples {
+            let f = err.to_failure();
+            assert!(!f.message.is_empty(), "empty message for {err:?}");
+            assert!(
+                !contains_raw_platform_code(&f.message),
+                "{err:?} leaked raw platform code: {}",
+                f.message
+            );
+        }
     }
 }

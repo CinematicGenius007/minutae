@@ -116,14 +116,7 @@ async fn emit_state(app: &AppHandle) {
 }
 
 fn audio_error_message(e: &AudioError) -> String {
-    match e {
-        AudioError::NoInputDevice => "No microphone was found.".into(),
-        AudioError::PermissionDenied(_) => {
-            "Minutae isn't allowed to use the microphone. Allow it in System Settings → Privacy."
-                .into()
-        }
-        other => format!("The microphone couldn't be started: {other}"),
-    }
+    e.to_failure().message
 }
 
 pub fn default_title(source_app: Option<&str>) -> String {
@@ -193,10 +186,13 @@ pub async fn start(
     allow_asset_dir(app, &dir);
 
     let handle = Arc::new(handle);
-    let system_error = handle.system_error().map(str::to_string);
-    if let Some(e) = &system_error {
-        tracing::warn!(error = %e, "system audio not captured");
-    }
+    let system_error = handle.system_error().map(|raw| {
+        tracing::warn!(error = %raw, "system audio not captured");
+        minutae_core::platform_errors::sanitize_user_message(
+            raw,
+            "System audio couldn't be captured.",
+        )
+    });
     let ticker = tauri::async_runtime::spawn(ticker(app.clone(), handle.clone()))
         .inner()
         .abort_handle();
@@ -943,8 +939,12 @@ async fn watch_capture(
                 message,
             } => {
                 tracing::warn!(%message, "system audio lost");
+                let user_msg = minutae_core::platform_errors::sanitize_user_message(
+                    &message,
+                    "System audio stopped unexpectedly.",
+                );
                 if let Some(r) = st.recording.lock().await.as_mut() {
-                    r.system_error = Some(message);
+                    r.system_error = Some(user_msg);
                 }
                 emit_state(&app).await;
             }
@@ -957,11 +957,15 @@ async fn watch_capture(
                 message,
             } => {
                 tracing::error!(%message, "microphone lost; stopping recording");
+                let user_msg = minutae_core::platform_errors::sanitize_user_message(
+                    &message,
+                    "The microphone stopped unexpectedly.",
+                );
                 let _ = app
                     .notification()
                     .builder()
                     .title("Recording stopped")
-                    .body(format!("{message} What was recorded so far is saved."))
+                    .body(format!("{user_msg} What was recorded so far is saved."))
                     .show();
                 let _ = stop(&app).await;
                 return;

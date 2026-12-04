@@ -6,6 +6,7 @@
 
 pub mod dictation;
 pub mod paths;
+pub mod platform_errors;
 pub mod settings;
 
 use chrono::{DateTime, Utc};

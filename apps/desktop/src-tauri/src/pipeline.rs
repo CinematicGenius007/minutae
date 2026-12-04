@@ -100,9 +100,17 @@ impl Drop for SetOnDrop {
 }
 
 pub fn internal(msg: &str) -> Failure {
+    tracing::error!(detail = %msg, "pipeline internal failure");
+    if let Some(f) = minutae_core::platform_errors::failure_from_platform_text(msg) {
+        return f;
+    }
+    let clean = minutae_core::platform_errors::sanitize_user_message(
+        msg,
+        "Something went wrong. Please try again.",
+    );
     Failure {
         kind: FailureKind::Internal,
-        message: format!("Something went wrong: {msg}"),
+        message: format!("Something went wrong: {clean}"),
         fix: Some("Retry".into()),
     }
 }

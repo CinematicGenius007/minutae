@@ -62,6 +62,7 @@ fn os(status: i32, what: &str) -> Result<()> {
     if status == 0 {
         Ok(())
     } else {
+        tracing::warn!(status, what, "Core Audio call failed");
         Err(AudioError::Device(format!(
             "{what} failed (OSStatus {status})"
         )))

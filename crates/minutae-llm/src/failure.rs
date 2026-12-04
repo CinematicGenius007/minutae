@@ -123,10 +123,21 @@ mod tests {
             Io,
             Internal,
         ] {
-            for t in [None, Some(Transport::Api), Some(Transport::Ollama)] {
+            for t in [
+                None,
+                Some(Transport::CodexCli),
+                Some(Transport::GrokCli),
+                Some(Transport::Api),
+                Some(Transport::Ollama),
+            ] {
                 let f = failure_for(k, t);
                 assert!(f.message.ends_with('.'), "{k:?}");
                 assert_eq!(f.kind, k);
+                assert!(
+                    !minutae_core::platform_errors::contains_raw_platform_code(&f.message),
+                    "{k:?} ({t:?}) leaked raw platform code: {}",
+                    f.message
+                );
             }
         }
         assert_eq!(
