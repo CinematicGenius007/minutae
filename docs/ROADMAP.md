@@ -2,6 +2,28 @@
 
 Merged to `main` in PR #38 (2026-11-20, all CI green). Plan: [`CROSS-PLATFORM.md`](./CROSS-PLATFORM.md). Design rules: [`DESIGN-LANGUAGE.md`](./DESIGN-LANGUAGE.md).
 
+## Next: learning from BetterWispr (planned 2026-12-04)
+
+Full plan, reasons and task lists: [`PLAN-LEARN.md`](./PLAN-LEARN.md). Scope approved by the owner; nothing built. Calendar and cloud transcription are out for now.
+
+| # | Workstream | Tasks | PRs | Agent hours | Phase |
+|---|---|---|---|---|---|
+| W1 | Preload the Whisper model | ASR-20 | 1 | 1–2 | 1 |
+| W2 | Measurement: bench crate, corpora, latency, keep rule | EVAL-01..06 | 6 | 14–20 | 1–3 |
+| W3 | Research checks: vocabulary prompt, VAD, fuzzy guard, cleanup repairs | ASR-21..25 | 5 | 10–15 | 2 |
+| W4 | Parakeet spike via sherpa-onnx, engine if go | ASR-30..32 | 1 (+3) | 4–6 (+10–15) | 2, 4 |
+| W5 | Learn from corrections + replacements | DIC-20..27 | 8 | 26–36 | 2–4 |
+| W6 | People and voices across meetings (local) | PPL-00..08 | 9 | 34–46 | 2–3 |
+| W7 | Read-only MCP server | MCP-01..03 | 3 | 8–12 | 1 |
+| W8 | Insertion hardening | INS-01..06 | 6 | 14–20 | 1–3 |
+| W9 | Their issues as our tests | AUD-20, QA-21..29 | 6 | 12–18 | 2–4 |
+| W0 | First release (tag `v0.4.0`), **last**: owner perfects the flow for personal use first | REL-20..23 | 3 | 6–10 | 5 |
+| | **Total** | | **~48 (51)** | **~130–185** | |
+
+Owner decisions (2026-12-04) are in `PLAN-LEARN.md` §6.
+
+Status note (2026-12-04): every PR in the table below has merged (#39–#50), followed by #51–#58. No release has been tagged yet.
+
 
 ## Backlog status (2026-11-21)
 
