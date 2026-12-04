@@ -102,3 +102,42 @@ cargo run --release -p minutae-bench -- asr --manifest ~/minutae-bench-corpus/ma
   --model base --language en --out base.jsonl
 cargo run --release -p minutae-bench -- score --hyp base.jsonl --group negative
 ```
+
+### 2026-12-04 — dictation speech gate (ASR-21)
+
+| | |
+|---|---|
+| Commits | `2a2d254` baseline → `1292823` speech gate |
+| Hardware | Apple M5, 10 logical cores, 24 GB, macOS 27.0.1, Metal on |
+| Model SHA-256 | Base `60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe`, tiny `be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21` |
+| Settings | Release build, `--language en --threads 8`, greedy, full encoder context, Tidy, empty vocabulary. Candidate enables the gate. |
+| Corpus | Generate 230 clips with `fetch-bench-corpus.sh` and skip the first 20 manifest lines from the earlier smoke run. The remaining 210 test-clean utterances cover 40 speakers and 4,840 reference words. Keep all eight synthetic negatives. |
+
+The decoder-only probe enabled blank and non-speech token suppression and
+single-segment mode, used a no-speech threshold of 0.4 and a log-probability
+threshold of −0.5, and dropped segments with no-speech probability above 0.6.
+It still inserted words on 8/8 negatives for both models. Reported no-speech
+probabilities were near zero. The selected gate checks 40 ms frames for RMS,
+zero crossings of the first difference, and amplitude variation. Clips that
+pass go to the existing decoder with their original audio. The gate needed
+neither another model nor a download.
+
+| Dictation model | WER before → after | Paired 95% interval (pp) | Silent insertions before → after | Verdict |
+|---|---:|---:|---:|---|
+| Base | 5.87% → 5.87% | [0.00, 0.00] | 8/8 → 0/8 | KEEP |
+| Tiny | 8.06% → 8.06% | [0.00, 0.00] | 7/8 → 0/8 | KEEP |
+
+All 210 speech outputs were identical for each model. With the meeting ASR
+settings (`--no-speech-gate`, scored with `--field raw`), all 218 outputs
+matched the baseline for each model. Raw WER was 5.87% for base and 8.06% for
+tiny, with 8/8 and 7/8 silent-clip insertions respectively. The speech corpus
+was clean English read speech, and the meeting result measures the decoder
+on those fixtures.
+
+| Dictation model | Warm decode p50 / p95, ms before → after | Warm RTF p50 / p95 before → after |
+|---|---:|---:|
+| Base | 284 / 565 → 221 / 378 | 0.042 / 0.082 → 0.031 / 0.069 |
+| Tiny | 119 / 217 → 126 / 230 | 0.017 / 0.035 → 0.017 / 0.036 |
+
+These wall-clock timings include variation in machine load. All gated
+negatives returned before Whisper in under 1.6 ms per clip.
