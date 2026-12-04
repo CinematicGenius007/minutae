@@ -104,9 +104,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
             r.store(true, Ordering::SeqCst);
         });
-        assert!(
-            wait_until_async(Duration::from_secs(2), || ready.load(Ordering::SeqCst)).await
-        );
+        assert!(wait_until_async(Duration::from_secs(2), || ready.load(Ordering::SeqCst)).await);
         assert!(!wait_until_async(Duration::from_millis(20), || false).await);
         assert_eq!(
             wait_for_async(Duration::from_millis(50), || Some(42)).await,

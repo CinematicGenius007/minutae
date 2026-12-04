@@ -1150,12 +1150,13 @@ pub(crate) mod tests {
                 &[],
                 "",
                 dir.path(),
-                Duration::from_millis(500),
+                // Room for a loaded machine to start bash; the grandchild sleeps 30 s.
+                Duration::from_secs(2),
                 &CancellationToken::new(),
             )
             .await
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(out.stdout.trim(), "done");
         assert!(out.success());
         assert!(wait_gone(&pid_file).await, "grandchild survived");

@@ -209,7 +209,9 @@ pub fn failure_from_platform_text(raw: &str) -> Option<Failure> {
         }
         return Some(Failure {
             kind: FailureKind::Unavailable,
-            message: "A system audio error occurred. Check your device and settings, then try again.".into(),
+            message:
+                "A system audio error occurred. Check your device and settings, then try again."
+                    .into(),
             fix: None,
         });
     }
@@ -346,7 +348,10 @@ mod tests {
 
         for &hr in KNOWN_HRESULTS {
             let f = failure_for_hresult(hr);
-            assert!(!f.message.is_empty(), "empty message for HRESULT 0x{hr:08X}");
+            assert!(
+                !f.message.is_empty(),
+                "empty message for HRESULT 0x{hr:08X}"
+            );
             assert!(
                 !contains_raw_platform_code(&f.message),
                 "HRESULT 0x{hr:08X} leaked raw code: {}",
@@ -391,14 +396,8 @@ mod tests {
                 "IAudioClient::Initialize failed with 0x80070005",
                 FailureKind::PermissionDenied,
             ),
-            (
-                "AUDCLNT_E_DEVICE_IN_USE",
-                FailureKind::PermissionDenied,
-            ),
-            (
-                "Unknown failure 0x12345678",
-                FailureKind::Unavailable,
-            ),
+            ("AUDCLNT_E_DEVICE_IN_USE", FailureKind::PermissionDenied),
+            ("Unknown failure 0x12345678", FailureKind::Unavailable),
         ];
         for (raw, expected_kind) in cases {
             let f = failure_from_platform_text(raw)
