@@ -59,6 +59,7 @@ Task IDs continue the existing series (`ASR-01`, `AUD-01..03`, `DIC-01..12`, `QA
 | REL-21 | Rewrite README for v4; refresh `ROADMAP.md` status | Agent |
 | REL-22 | Hand-test checklist with a results file | Agent writes, owner runs |
 | REL-23 | Tag `v0.4.0` prerelease; install and update on each OS | Owner + agent |
+| REL-24 | Publish to the tap and bucket the owner created (`CinematicGenius007/homebrew-tap`, `CinematicGenius007/scoop-bucket`, both empty, cloned at `../homebrew-tap` and `../scoop-bucket`): add READMEs, `Casks/minutae.rb` and `bucket/minutae.json`; a `release: published` job copies the release's `minutae.rb` / `minutae.json` into them (deploy key or fine-grained token, stable channel only); update `docs/RELEASE.md` and the install guides to `brew install --cask cinematicgenius007/tap/minutae` and `scoop bucket add minutae …` | Agent; owner adds the secret |
 
 Done when: a tagged release installs on macOS and Windows from the documented one-liners, and the in-app update moves to a second tag without new permission prompts on macOS.
 
@@ -206,7 +207,7 @@ Effort: 5–6 PRs.
 | 2 | W3 checks, ASR-30 spike, DIC-20..24, PPL-00 design + PPL-01..03, QA-22..26 | Owner approves Paper designs; calibration numbers in `accuracy.md` |
 | 3 | DIC-25 watchers, DIC-27, PPL-04..08, INS-02..06, EVAL-03/04/06 | Owner hand-tests on real meetings and the insertion matrix |
 | 4 | ASR-31/32 if spike says go, DIC-26 model review, QA-27/28 | Owner says the flow is right for daily use |
-| 5 | W0 release: REL-20..23 | — |
+| 5 | W0 release: REL-20..24 | — |
 
 Rules from `PLAN-NEXT.md` §9 apply: one task per PR, own worktree per agent, contract files change in one named task before parallel UI work, unique `E2E_PORT`, agents never open mic, camera or screen capture.
 
