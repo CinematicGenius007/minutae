@@ -7,6 +7,7 @@ pub mod dictation;
 mod dictation_sound;
 pub mod dto;
 pub mod meeting_content;
+mod model_warmth;
 pub mod models;
 pub mod pipeline;
 pub mod platform;
@@ -434,6 +435,7 @@ pub fn run() {
             commands::set_dictation_hud_interaction,
             commands::dismiss_dictation_hud,
             commands::dismiss_dictation_error,
+            commands::finish_dictation,
             commands::undo_dictation_insert,
             commands::fix_dictation_error,
             commands::list_dictations,

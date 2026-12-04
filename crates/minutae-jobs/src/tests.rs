@@ -29,19 +29,15 @@ fn failure(kind: FailureKind) -> Failure {
 }
 
 async fn wait_state(store: &Store, id: JobId, state: JobState) -> JobRecord {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    minutae_core::test_util::wait_for_async(Duration::from_secs(5), || {
         let j = store.get_job(id).unwrap().unwrap();
-        if j.state == state {
-            return j;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "job stuck in {:?}, wanted {state:?}",
-            j.state
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+        (j.state == state).then_some(j)
+    })
+    .await
+    .unwrap_or_else(|| {
+        let j = store.get_job(id).unwrap().unwrap();
+        panic!("job stuck in {:?}, wanted {state:?}", j.state);
+    })
 }
 
 /// Fails the first `fail_times` runs with `kind`, then succeeds.
@@ -304,11 +300,13 @@ async fn cancels_running_and_queued_jobs() {
         }
         assert!(Instant::now() < deadline);
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while store.get_job(a).unwrap().unwrap().progress.is_none() {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    assert!(
+        minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+            store.get_job(a).unwrap().unwrap().progress.is_some()
+        })
+        .await,
+        "progress never persisted"
+    );
     assert_eq!(
         store.list_meetings(10, 0).unwrap()[0]
             .progress
@@ -325,11 +323,13 @@ async fn cancels_running_and_queued_jobs() {
     );
     assert!(runner.cancel(a).await.unwrap());
     wait_state(&store, a, JobState::Cancelled).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while runner.running_count() > 0 {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    assert!(
+        minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+            runner.running_count() == 0
+        })
+        .await,
+        "running job never drained"
+    );
     assert!(!runner.cancel(a).await.unwrap());
     // Stays cancelled (not overwritten by a late finish).
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -371,16 +371,13 @@ async fn handlers_chain_follow_up_jobs() {
         .await
         .unwrap();
     wait_state(&store, id, JobState::Succeeded).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let follow_up = minutae_core::test_util::wait_for_async(Duration::from_secs(5), || {
         let all = store.list_jobs(&[JobState::Succeeded], 10).unwrap();
-        if let Some(s) = all.iter().find(|j| j.kind == JobKind::Summarize) {
-            assert_eq!(s.payload["from"], json!(id.to_string()));
-            break;
-        }
-        assert!(Instant::now() < deadline, "follow-up job never ran");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+        all.into_iter().find(|j| j.kind == JobKind::Summarize)
+    })
+    .await
+    .expect("follow-up job never ran");
+    assert_eq!(follow_up.payload["from"], json!(id.to_string()));
 }
 
 #[tokio::test]
@@ -401,7 +398,13 @@ async fn cancel_between_claim_and_spawn_never_runs_the_job() {
     let claimed = store.claim_job(rec.id).unwrap().unwrap();
     assert!(runner.cancel(rec.id).await.unwrap());
     spawn_job(&runner.inner, claimed, h.clone(), cancel_rx);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+            runner.running_count() == 0
+        })
+        .await,
+        "cancelled reservation never released"
+    );
     assert_eq!(h.calls.load(Ordering::SeqCst), 0, "handler must not run");
     assert_eq!(runner.running_count(), 0);
     assert_eq!(
@@ -469,16 +472,17 @@ async fn cancel_after_handler_finished_cancels_follow_ups() {
         .await
         .unwrap();
     wait_state(&store, id, JobState::Cancelled).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let follow = store.list_jobs(&[], 10).unwrap();
-        let f = follow.iter().find(|j| j.kind == JobKind::Export).unwrap();
-        if f.state == JobState::Cancelled {
-            break;
-        }
-        assert!(Instant::now() < deadline, "follow-up still {:?}", f.state);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    assert!(
+        minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+            let follow = store.list_jobs(&[], 10).unwrap();
+            follow
+                .iter()
+                .find(|j| j.kind == JobKind::Export)
+                .is_some_and(|f| f.state == JobState::Cancelled)
+        })
+        .await,
+        "follow-up job was never cancelled"
+    );
     runner.shutdown().await;
 }
 

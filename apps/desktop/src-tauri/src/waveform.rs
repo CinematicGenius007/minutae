@@ -436,6 +436,15 @@ mod tests {
         );
         let replacement = temp.path().join("replacement.wav");
         write(&replacement, &[0; 6]);
+        // Same length, and on Windows both writes can share one clock tick while
+        // NTFS tunneling keeps the old creation time. Push the mtime forward so the
+        // replacement looks like what it is in real use: a later write.
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::rename(replacement, &path).unwrap();
         assert_eq!(

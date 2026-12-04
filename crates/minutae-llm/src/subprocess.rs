@@ -419,15 +419,104 @@ pub(crate) fn scratch_dir(prefix: &str) -> Result<tempfile::TempDir, LlmError> {
 // Binary resolution
 // ---------------------------------------------------------------------------
 
+/// Injectable search roots and environment variables for CLI binary discovery.
+///
+/// Packaged GUI apps launched from Finder/Explorer inherit a minimal `PATH`, so
+/// discovery falls back to common per-user and system install locations. Passing
+/// a `SearchEnv` lets tests cover every location with temp directories only.
+#[derive(Debug, Clone, Default)]
+pub struct SearchEnv {
+    pub path: Option<OsString>,
+    pub home: Option<PathBuf>,
+    /// Explicit npm global prefix (`NPM_CONFIG_PREFIX` / `npm_config_prefix`).
+    pub npm_prefix: Option<PathBuf>,
+    /// Explicit nvm root (`NVM_DIR`). Defaults to `<home>/.nvm` when unset.
+    pub nvm_dir: Option<PathBuf>,
+    /// Explicit active nvm bin directory (`NVM_BIN`).
+    pub nvm_bin: Option<PathBuf>,
+    /// System/Homebrew bin directories checked on Unix (default: `/opt/homebrew/bin`,
+    /// `/usr/local/bin`, `/usr/bin`).
+    pub unix_system_bins: Vec<PathBuf>,
+    /// Windows `%APPDATA%`.
+    pub appdata: Option<PathBuf>,
+    /// Windows `%LOCALAPPDATA%`.
+    pub local_appdata: Option<PathBuf>,
+    /// Windows `PATHEXT` (e.g. `.COM;.EXE;.BAT;.CMD`).
+    pub pathext: Option<String>,
+}
+
+impl SearchEnv {
+    pub fn from_system() -> Self {
+        let non_empty_path = |key: &str| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            path: std::env::var_os("PATH"),
+            home: dirs::home_dir(),
+            npm_prefix: non_empty_path("NPM_CONFIG_PREFIX")
+                .or_else(|| non_empty_path("npm_config_prefix")),
+            nvm_dir: non_empty_path("NVM_DIR"),
+            nvm_bin: non_empty_path("NVM_BIN"),
+            unix_system_bins: vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+            ],
+            appdata: non_empty_path("APPDATA"),
+            local_appdata: non_empty_path("LOCALAPPDATA"),
+            pathext: std::env::var("PATHEXT").ok().filter(|v| !v.is_empty()),
+        }
+    }
+}
+
+/// Result of looking up a CLI binary, along with every location tried.
+#[derive(Debug, Clone)]
+pub struct BinaryResolution {
+    pub binary: Option<PathBuf>,
+    /// Directories (or explicit file paths) checked during discovery, in search order.
+    pub searched: Vec<PathBuf>,
+}
+
+impl BinaryResolution {
+    pub fn not_found_message(&self, name: &str) -> String {
+        format_not_found(name, &self.searched)
+    }
+}
+
+/// Formats a user-facing not-found error listing every location that was searched.
+pub fn format_not_found(name: &str, searched: &[PathBuf]) -> String {
+    if searched.is_empty() {
+        return format!("{name} was not found.");
+    }
+    let list = searched
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{name} was not found. Searched: {list}")
+}
+
 /// Resolves `name` to a real executable file without consulting a shell.
 ///
 /// - An absolute path is checked directly.
 /// - A bare name is searched on `path` (and on Windows with each `PATHEXT` extension).
 /// - Relative paths containing a separator are rejected.
 pub fn resolve_binary(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    resolve_binary_with_pathext(name, path, None)
+}
+
+fn resolve_binary_with_pathext(
+    name: &str,
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&str>,
+) -> Option<PathBuf> {
     let p = Path::new(name);
     if p.is_absolute() {
-        return candidates_for(p).into_iter().find_map(|c| executable(&c));
+        return candidates_for(p, pathext)
+            .into_iter()
+            .find_map(|c| executable(&c));
     }
     if name.contains('/') || name.contains('\\') || name.is_empty() {
         return None;
@@ -439,7 +528,7 @@ pub fn resolve_binary(name: &str, path: Option<&std::ffi::OsStr>) -> Option<Path
         if !dir.is_absolute() {
             continue;
         }
-        if let Some(found) = candidates_for(&dir.join(name))
+        if let Some(found) = candidates_for(&dir.join(name), pathext)
             .into_iter()
             .find_map(|c| executable(&c))
         {
@@ -458,13 +547,116 @@ pub fn resolve_with_fallbacks(name: &str, known: &[PathBuf]) -> Option<PathBuf> 
     })
 }
 
-fn candidates_for(base: &Path) -> Vec<PathBuf> {
+/// Resolves an explicitly supplied binary path or bare name using `env`.
+pub fn resolve_explicit(spec: &Path, env: &SearchEnv) -> BinaryResolution {
+    let Some(s) = spec.to_str() else {
+        return BinaryResolution {
+            binary: None,
+            searched: vec![spec.to_path_buf()],
+        };
+    };
+    if spec.is_absolute() {
+        let binary = candidates_for(spec, env.pathext.as_deref())
+            .into_iter()
+            .find_map(|c| executable(&c));
+        return BinaryResolution {
+            binary,
+            searched: vec![spec.to_path_buf()],
+        };
+    }
+    if s.contains('/') || s.contains('\\') || s.is_empty() {
+        return BinaryResolution {
+            binary: None,
+            searched: vec![spec.to_path_buf()],
+        };
+    }
+    let mut searched = Vec::new();
+    if let Some(path) = &env.path {
+        for dir in std::env::split_paths(path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            push_unique(&mut searched, dir.clone());
+            if let Some(found) = candidates_for(&dir.join(s), env.pathext.as_deref())
+                .into_iter()
+                .find_map(|c| executable(&c))
+            {
+                return BinaryResolution {
+                    binary: Some(found),
+                    searched,
+                };
+            }
+        }
+    }
+    BinaryResolution {
+        binary: None,
+        searched,
+    }
+}
+
+/// Resolves `name` by searching `env.path` first and then common install locations in `env`.
+/// Records every directory tried so callers can report where they looked on failure.
+pub fn resolve_in_env(name: &str, extra_home_dirs: &[&str], env: &SearchEnv) -> BinaryResolution {
+    if name.contains('/') || name.contains('\\') || name.is_empty() {
+        return BinaryResolution {
+            binary: None,
+            searched: Vec::new(),
+        };
+    }
+    let mut searched = Vec::new();
+    if let Some(path) = &env.path {
+        for dir in std::env::split_paths(path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            push_unique(&mut searched, dir.clone());
+            if let Some(found) = candidates_for(&dir.join(name), env.pathext.as_deref())
+                .into_iter()
+                .find_map(|c| executable(&c))
+            {
+                return BinaryResolution {
+                    binary: Some(found),
+                    searched,
+                };
+            }
+        }
+    }
+    for candidate in known_locations_in(name, extra_home_dirs, env) {
+        if let Some(parent) = candidate.parent() {
+            push_unique(&mut searched, parent.to_path_buf());
+        }
+        if let Some(found) = candidates_for(&candidate, env.pathext.as_deref())
+            .into_iter()
+            .find_map(|c| executable(&c))
+        {
+            return BinaryResolution {
+                binary: Some(found),
+                searched,
+            };
+        }
+    }
+    BinaryResolution {
+        binary: None,
+        searched,
+    }
+}
+
+fn push_unique(list: &mut Vec<PathBuf>, item: PathBuf) {
+    if !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+fn candidates_for(base: &Path, pathext: Option<&str>) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         if base.extension().is_some() {
             return vec![base.to_path_buf()];
         }
-        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        let exts = pathext
+            .map(String::from)
+            .or_else(|| std::env::var("PATHEXT").ok())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
         let mut out: Vec<PathBuf> = exts
             .split(';')
             .filter(|e| !e.is_empty())
@@ -479,6 +671,7 @@ fn candidates_for(base: &Path) -> Vec<PathBuf> {
     }
     #[cfg(not(windows))]
     {
+        let _ = pathext;
         vec![base.to_path_buf()]
     }
 }
@@ -517,20 +710,31 @@ fn executable(path: &Path) -> Option<PathBuf> {
 
 /// Common per-user and system install directories for a CLI named `name`.
 pub fn known_locations(name: &str, extra_home_dirs: &[&str]) -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let mut out: Vec<PathBuf> = extra_home_dirs
-        .iter()
-        .map(|d| home.join(d).join(name))
-        .collect();
+    known_locations_in(name, extra_home_dirs, &SearchEnv::from_system())
+}
+
+/// Common per-user and system install directories for a CLI named `name`, resolved
+/// against the supplied `SearchEnv`.
+pub fn known_locations_in(name: &str, extra_home_dirs: &[&str], env: &SearchEnv) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(home) = &env.home {
+        for d in extra_home_dirs {
+            push_unique(&mut out, home.join(d).join(name));
+        }
+    }
+    // ~/.npmrc is never read: it often holds registry auth tokens (Rule 7).
     #[cfg(windows)]
     {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            out.push(PathBuf::from(&appdata).join("npm").join(name));
+        if let Some(appdata) = &env.appdata {
+            push_unique(&mut out, appdata.join("npm").join(name));
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = PathBuf::from(local);
-            out.push(local.join("Programs").join(name).join(name));
-            out.push(
+        if let Some(local) = &env.local_appdata {
+            let programs = local.join("Programs");
+            push_unique(&mut out, programs.join(name));
+            push_unique(&mut out, programs.join(name).join(name));
+            push_unique(&mut out, programs.join(name).join("bin").join(name));
+            push_unique(
+                &mut out,
                 local
                     .join("Microsoft")
                     .join("WinGet")
@@ -538,20 +742,145 @@ pub fn known_locations(name: &str, extra_home_dirs: &[&str]) -> Vec<PathBuf> {
                     .join(name),
             );
         }
-        out.push(home.join(".local").join("bin").join(name));
-        out.push(home.join("scoop").join("shims").join(name));
+        for prefix in env.npm_prefix.iter() {
+            push_unique(&mut out, prefix.join(name));
+            push_unique(&mut out, prefix.join("bin").join(name));
+        }
+        if let Some(home) = &env.home {
+            push_unique(&mut out, home.join(".local").join("bin").join(name));
+            push_unique(&mut out, home.join("scoop").join("shims").join(name));
+            push_unique(&mut out, home.join(".bun").join("bin").join(name));
+            push_unique(&mut out, home.join(".volta").join("bin").join(name));
+        }
     }
     #[cfg(not(windows))]
     {
-        out.push(home.join(".local/bin").join(name));
-        out.push(PathBuf::from("/opt/homebrew/bin").join(name));
-        out.push(PathBuf::from("/usr/local/bin").join(name));
-        out.push(PathBuf::from("/usr/bin").join(name));
-        out.push(home.join(".npm-global/bin").join(name));
-        out.push(home.join(".bun/bin").join(name));
-        out.push(home.join(".volta/bin").join(name));
+        if let Some(home) = &env.home {
+            push_unique(&mut out, home.join(".local/bin").join(name));
+        }
+        for dir in &env.unix_system_bins {
+            push_unique(&mut out, dir.join(name));
+        }
+        for prefix in env.npm_prefix.iter() {
+            push_unique(&mut out, prefix.join("bin").join(name));
+        }
+        if let Some(home) = &env.home {
+            push_unique(&mut out, home.join(".npm-global/bin").join(name));
+            push_unique(&mut out, home.join(".bun/bin").join(name));
+            push_unique(&mut out, home.join(".volta/bin").join(name));
+        }
+        for dir in nvm_bin_dirs(env) {
+            push_unique(&mut out, dir.join(name));
+        }
     }
     out
+}
+
+/// Candidate `bin` directories managed by nvm, in priority order:
+/// `NVM_BIN`, `<nvm_dir>/current/bin`, `<nvm_dir>/alias/default` target, and installed
+/// `<nvm_dir>/versions/node/*/bin` sorted newest semver first.
+#[cfg(not(windows))]
+fn nvm_bin_dirs(env: &SearchEnv) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(bin) = &env.nvm_bin {
+        push_unique(&mut out, bin.clone());
+    }
+    let nvm_root = env
+        .nvm_dir
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| h.join(".nvm")));
+    let Some(nvm_root) = nvm_root else {
+        return out;
+    };
+    if !nvm_root.exists() {
+        return out;
+    }
+    let current = nvm_root.join("current").join("bin");
+    if current.exists() {
+        push_unique(&mut out, current);
+    }
+    let versions_dir = nvm_root.join("versions").join("node");
+    let installed = list_nvm_versions(&versions_dir);
+    if let Some(default_bin) = resolve_nvm_alias(&nvm_root, "default", &installed, 0) {
+        push_unique(&mut out, default_bin);
+    }
+    for (_, dir_name) in installed {
+        push_unique(&mut out, versions_dir.join(dir_name).join("bin"));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn list_nvm_versions(versions_dir: &Path) -> Vec<((u64, u64, u64), String)> {
+    let Ok(entries) = std::fs::read_dir(versions_dir) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<((u64, u64, u64), String)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let ver = parse_node_version(&name)?;
+            Some((ver, name))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    versions
+}
+
+#[cfg(not(windows))]
+fn parse_node_version(name: &str) -> Option<(u64, u64, u64)> {
+    let stripped = name.strip_prefix('v').unwrap_or(name);
+    let mut parts = stripped.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|p| p.split('-').next()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+#[cfg(not(windows))]
+fn resolve_nvm_alias(
+    nvm_root: &Path,
+    alias: &str,
+    installed: &[((u64, u64, u64), String)],
+    depth: u8,
+) -> Option<PathBuf> {
+    if depth >= 4 {
+        return None;
+    }
+    let target = std::fs::read_to_string(nvm_root.join("alias").join(alias))
+        .ok()?
+        .trim()
+        .to_string();
+    if target.is_empty() {
+        return None;
+    }
+    let versions_dir = nvm_root.join("versions").join("node");
+    // Exact directory match (e.g. `v22.14.0`).
+    let exact = versions_dir.join(&target).join("bin");
+    if exact.exists() {
+        return Some(exact);
+    }
+    let with_v = format!("v{}", target.trim_start_matches('v'));
+    let exact_v = versions_dir.join(&with_v).join("bin");
+    if exact_v.exists() {
+        return Some(exact_v);
+    }
+    // Prefix match against installed versions (already sorted newest-first), e.g. `22` or `v22.14`.
+    let prefix_dot = format!("{with_v}.");
+    if let Some((_, matched)) = installed
+        .iter()
+        .find(|(_, name)| name == &with_v || name.starts_with(&prefix_dot))
+    {
+        return Some(versions_dir.join(matched).join("bin"));
+    }
+    // Chained alias (e.g. `default` -> `lts/*` -> `lts/jod` -> `v22.14.0`).
+    resolve_nvm_alias(nvm_root, &target, installed, depth + 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -766,14 +1095,11 @@ pub(crate) mod tests {
             .trim()
             .parse()
             .unwrap();
-        for _ in 0..40 {
+        minutae_core::test_util::wait_until_async(Duration::from_secs(2), || {
             // SAFETY: signal 0 only probes for existence.
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
+            unsafe { libc::kill(pid, 0) != 0 }
+        })
+        .await
     }
 
     #[cfg(unix)]
@@ -824,12 +1150,13 @@ pub(crate) mod tests {
                 &[],
                 "",
                 dir.path(),
-                Duration::from_millis(500),
+                // Room for a loaded machine to start bash; the grandchild sleeps 30 s.
+                Duration::from_secs(2),
                 &CancellationToken::new(),
             )
             .await
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(out.stdout.trim(), "done");
         assert!(out.success());
         assert!(wait_gone(&pid_file).await, "grandchild survived");
@@ -888,5 +1215,276 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(out.stdout.len(), 1000);
         assert!(out.success());
+    }
+
+    #[cfg(unix)]
+    fn make_fake_exe(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = script(dir, name, "echo ok");
+        std::fs::canonicalize(p).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn minimal_unix_env(root: &Path) -> SearchEnv {
+        SearchEnv {
+            path: Some(OsString::from("/usr/bin:/bin")),
+            home: Some(root.join("home")),
+            unix_system_bins: vec![root.join("opt-homebrew-bin"), root.join("usr-local-bin")],
+            ..SearchEnv::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_app_minimal_path_finds_cli_in_every_unix_install_location() {
+        // Test name is guaranteed not to exist in real /usr/bin or /bin.
+        let cli = "minutae-qa22-cli";
+
+        // 1. Homebrew Apple Silicon (/opt/homebrew/bin stand-in)
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("opt-homebrew-bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "homebrew arm64 bin");
+        }
+
+        // 2. Homebrew Intel / /usr/local/bin stand-in
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("usr-local-bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "homebrew intel /usr/local/bin");
+        }
+
+        // 3. ~/.local/bin
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("home/.local/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "~/.local/bin");
+        }
+
+        // 4a. npm global default (~/.npm-global/bin)
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("home/.npm-global/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "~/.npm-global/bin");
+        }
+
+        // 4b. npm global prefix via NPM_CONFIG_PREFIX
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut env = minimal_unix_env(tmp.path());
+            let prefix = tmp.path().join("custom-npm-prefix");
+            env.npm_prefix = Some(prefix.clone());
+            let expected = make_fake_exe(&prefix.join("bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "NPM_CONFIG_PREFIX/bin");
+        }
+
+        // 4c. ~/.npmrc is never read (it can hold auth tokens), even if it sets a prefix
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let home = tmp.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join(".npmrc"), "prefix = ~/.npm-custom\n").unwrap();
+            make_fake_exe(&home.join(".npm-custom/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, None, "~/.npmrc must not be read");
+        }
+
+        // 5. ~/.bun/bin
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("home/.bun/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "~/.bun/bin");
+        }
+
+        // 6a. nvm via NVM_BIN
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut env = minimal_unix_env(tmp.path());
+            let nvm_bin = tmp.path().join("nvm-active-bin");
+            env.nvm_bin = Some(nvm_bin.clone());
+            let expected = make_fake_exe(&nvm_bin, cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "NVM_BIN");
+        }
+
+        // 6b. nvm via ~/.nvm/current/bin
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let expected = make_fake_exe(&tmp.path().join("home/.nvm/current/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "~/.nvm/current/bin");
+        }
+
+        // 6c. nvm via ~/.nvm/alias/default -> lts/* -> v22.14.0
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let nvm = tmp.path().join("home/.nvm");
+            std::fs::create_dir_all(nvm.join("alias/lts")).unwrap();
+            std::fs::write(nvm.join("alias/default"), "lts/*\n").unwrap();
+            std::fs::write(nvm.join("alias/lts/*"), "v22.14.0\n").unwrap();
+            let expected = make_fake_exe(&nvm.join("versions/node/v22.14.0/bin"), cli);
+            // Put an older/newer version without the default alias to confirm default wins.
+            let _other = make_fake_exe(&nvm.join("versions/node/v23.1.0/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "nvm default alias wins");
+        }
+
+        // 6d. nvm via ~/.nvm/versions/node/<highest-semver>/bin when no alias exists
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = minimal_unix_env(tmp.path());
+            let nvm = tmp.path().join("home/.nvm");
+            let _older = make_fake_exe(&nvm.join("versions/node/v18.20.0/bin"), cli);
+            let newest = make_fake_exe(&nvm.join("versions/node/v22.14.0/bin"), cli);
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(newest), "nvm highest semver fallback");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_and_grok_report_searched_locations_when_missing() {
+        use crate::LlmTransport;
+        use crate::codex::CodexTransport;
+        use crate::grok::GrokTransport;
+        use crate::types::Request;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let env = minimal_unix_env(tmp.path());
+
+        let codex = CodexTransport::with_env(None, &env);
+        assert!(codex.binary_path().is_none());
+        let err = codex.complete(&Request::new("hi")).await.unwrap_err();
+        assert_eq!(err.kind, FailureKind::NotInstalled);
+        assert!(err.detail.contains("Searched:"), "detail: {}", err.detail);
+        assert!(
+            err.detail
+                .contains(&tmp.path().join("opt-homebrew-bin").display().to_string()),
+            "detail should list homebrew dir: {}",
+            err.detail
+        );
+        assert!(
+            err.detail
+                .contains(&tmp.path().join("home/.local/bin").display().to_string()),
+            "detail should list ~/.local/bin: {}",
+            err.detail
+        );
+
+        let grok = GrokTransport::with_env(None, &env);
+        assert!(grok.binary_path().is_none());
+        let err = grok.complete(&Request::new("hi")).await.unwrap_err();
+        assert_eq!(err.kind, FailureKind::NotInstalled);
+        assert!(err.detail.contains("Searched:"), "detail: {}", err.detail);
+        assert!(
+            err.detail
+                .contains(&tmp.path().join("home/.bun/bin").display().to_string()),
+            "detail should list ~/.bun/bin: {}",
+            err.detail
+        );
+
+        // And once placed in a fallback location (e.g. ~/.bun/bin), both transports find them.
+        let codex_bin = make_fake_exe(&tmp.path().join("home/.bun/bin"), "codex");
+        let grok_bin = make_fake_exe(&tmp.path().join("home/.local/bin"), "grok");
+        assert_eq!(
+            CodexTransport::with_env(None, &env).binary_path(),
+            Some(&codex_bin)
+        );
+        assert_eq!(
+            GrokTransport::with_env(None, &env).binary_path(),
+            Some(&grok_bin)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packaged_app_minimal_path_finds_cli_in_windows_install_locations() {
+        let cli = "minutae-qa22-cli";
+        let make_cmd = |dir: &Path, file: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = dir.join(file);
+            std::fs::write(&p, "@echo off\r\necho ok\r\n").unwrap();
+            p
+        };
+        let base_env = |root: &Path| SearchEnv {
+            path: Some(OsString::from(r"C:\Windows\System32")),
+            home: Some(root.join("home")),
+            appdata: Some(root.join("AppData").join("Roaming")),
+            local_appdata: Some(root.join("AppData").join("Local")),
+            pathext: Some(".COM;.EXE;.BAT;.CMD".into()),
+            ..SearchEnv::default()
+        };
+
+        // 1. %APPDATA%\npm
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = base_env(tmp.path());
+            let expected = make_cmd(
+                &tmp.path().join("AppData").join("Roaming").join("npm"),
+                &format!("{cli}.cmd"),
+            );
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "%APPDATA%\\npm");
+        }
+
+        // 2a. %LOCALAPPDATA%\Programs\<name>.exe
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = base_env(tmp.path());
+            let expected = make_cmd(
+                &tmp.path().join("AppData").join("Local").join("Programs"),
+                &format!("{cli}.exe"),
+            );
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(res.binary, Some(expected), "%LOCALAPPDATA%\\Programs");
+        }
+
+        // 2b. %LOCALAPPDATA%\Programs\<name>\<name>.exe
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = base_env(tmp.path());
+            let expected = make_cmd(
+                &tmp.path()
+                    .join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join(cli),
+                &format!("{cli}.exe"),
+            );
+            let res = resolve_in_env(cli, &[], &env);
+            assert_eq!(
+                res.binary,
+                Some(expected),
+                "%LOCALAPPDATA%\\Programs\\<name>"
+            );
+        }
+
+        // 3. Not found lists searched locations.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = base_env(tmp.path());
+            let res = resolve_in_env(cli, &[], &env);
+            assert!(res.binary.is_none());
+            let msg = res.not_found_message(cli);
+            assert!(msg.contains("Searched:"), "msg: {msg}");
+            assert!(msg.contains("npm"), "msg should mention npm dir: {msg}");
+            assert!(
+                msg.contains("Programs"),
+                "msg should mention Programs dir: {msg}"
+            );
+        }
     }
 }

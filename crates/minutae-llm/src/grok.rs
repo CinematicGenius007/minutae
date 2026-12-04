@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::LlmTransport;
 use crate::subprocess::{
-    COMMON_PATTERNS, ErrorClassifier, SubprocessRunner, known_locations, resolve_binary,
-    resolve_with_fallbacks, scratch_dir,
+    COMMON_PATTERNS, ErrorClassifier, SearchEnv, SubprocessRunner, format_not_found,
+    resolve_explicit, resolve_in_env, scratch_dir,
 };
 use crate::types::{Availability, LlmError, Request, Response, transport_id};
 
@@ -30,6 +30,7 @@ const PATTERNS: &[(&str, FailureKind)] = &[
 pub struct GrokTransport {
     model: Option<String>,
     binary: Option<PathBuf>,
+    searched: Vec<PathBuf>,
     runner: SubprocessRunner,
     classifier: ErrorClassifier,
 }
@@ -40,19 +41,43 @@ impl GrokTransport {
     }
 
     pub fn with_binary(model: Option<&str>, binary: Option<PathBuf>) -> Self {
-        let binary = match binary {
-            Some(b) => b.to_str().and_then(|s| resolve_binary(s, None)),
-            None => resolve_with_fallbacks("grok", &known_locations("grok", &[".grok/bin"])),
+        let env = SearchEnv::from_system();
+        let res = match binary {
+            Some(b) => resolve_explicit(&b, &env),
+            None => resolve_in_env("grok", &[".grok/bin"], &env),
         };
         Self {
             model: model
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .map(String::from),
-            binary,
+            binary: res.binary,
+            searched: res.searched,
             runner: SubprocessRunner::default(),
             classifier: ErrorClassifier::new(PATTERNS).registering(COMMON_PATTERNS),
         }
+    }
+
+    pub fn with_env(model: Option<&str>, env: &SearchEnv) -> Self {
+        let res = resolve_in_env("grok", &[".grok/bin"], env);
+        Self {
+            model: model
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from),
+            binary: res.binary,
+            searched: res.searched,
+            runner: SubprocessRunner::default(),
+            classifier: ErrorClassifier::new(PATTERNS).registering(COMMON_PATTERNS),
+        }
+    }
+
+    pub fn binary_path(&self) -> Option<&PathBuf> {
+        self.binary.as_ref()
+    }
+
+    pub fn searched_locations(&self) -> &[PathBuf] {
+        &self.searched
     }
 
     pub fn arguments(
@@ -156,7 +181,10 @@ impl LlmTransport for GrokTransport {
 
     async fn complete(&self, req: &Request) -> Result<Response, LlmError> {
         let Some(binary) = &self.binary else {
-            return Err(LlmError::not_installed("grok was not found"));
+            return Err(LlmError::not_installed(format_not_found(
+                "grok",
+                &self.searched,
+            )));
         };
         let schema = req.json_schema.as_ref().map(|s| s.to_string());
         let prompt = req.combined_prompt();

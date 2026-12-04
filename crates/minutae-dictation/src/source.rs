@@ -16,6 +16,15 @@ pub trait AudioSource: Send + Sync {
     /// Closes the microphone and returns everything captured since `start`,
     /// as 16 kHz mono f32 samples.
     fn stop(&self) -> anyhow::Result<Vec<f32>>;
+    /// A fatal input problem: finish and transcribe what was captured so far.
+    fn failed(&self) -> bool {
+        false
+    }
+    /// A partial-audio warning, retained through stop so successful transcription
+    /// still tells the user which portion of their dictation was lost.
+    fn notice(&self) -> Option<String> {
+        None
+    }
     /// Input level in 0.0..=1.0 for the HUD meter. The controller reads it
     /// only while listening, so the source may publish all the time.
     fn levels(&self) -> watch::Receiver<f32>;
@@ -25,6 +34,12 @@ pub trait AudioSource: Send + Sync {
 /// executor (e.g. `spawn_blocking`) inside the implementation.
 #[async_trait]
 pub trait SpeechToText: Send + Sync {
+    /// Request background model loading before capture. Returns whether it was already warm.
+    /// Must never wait for the model.
+    fn prepare(&self) -> bool {
+        false
+    }
+
     /// `vocabulary` is the user's word list, for use as a prompt/bias.
     /// Stop the transcription when `cancel` is set.
     async fn transcribe(

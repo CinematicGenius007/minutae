@@ -35,6 +35,8 @@ export const api = {
   shortcutStatus: () => call<ShortcutStatus>("shortcut_status"),
   /** Opens the desktop's own shortcut settings (portal ConfigureShortcuts). */
   configureShortcuts: () => call<void>("configure_shortcuts"),
+  // Includes dictationModelIdleUnloadMinutes (0 keeps the speech model resident).
+  // Includes mcpEnabled and mcpIncludeDictations; Connected apps UI follows in MCP-02.
   getSettings: () => call<AppSettings>("get_settings"),
   /** E.g. `{ echoCancellation: "off" }`; applies from the next transcription (and Retry). */
   updateSettings: (patch: Partial<AppSettings>) => call<AppSettings>("update_settings", { patch }),
@@ -118,6 +120,8 @@ export const api = {
     call<void>("set_dictation_hud_interaction", { hovered, focused }),
   /** Hide a result or error, or cancel an active dictation. */
   dismissDictationHud: () => call<void>("dismiss_dictation_hud"),
+  /** Stop listening and type the text (the pill's ✓). No-op unless listening. */
+  finishDictation: () => call<void>("finish_dictation"),
   dismissDictationError: () => call<void>("dismiss_dictation_error"),
   /** Requires a visible Inserted result with undoAvailable and a matching result ID. */
   undoDictationInsert: (resultId: Uuid) => call<void>("undo_dictation_insert", { resultId }),

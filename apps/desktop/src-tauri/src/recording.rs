@@ -116,14 +116,7 @@ async fn emit_state(app: &AppHandle) {
 }
 
 fn audio_error_message(e: &AudioError) -> String {
-    match e {
-        AudioError::NoInputDevice => "No microphone was found.".into(),
-        AudioError::PermissionDenied(_) => {
-            "Minutae isn't allowed to use the microphone. Allow it in System Settings → Privacy."
-                .into()
-        }
-        other => format!("The microphone couldn't be started: {other}"),
-    }
+    e.to_failure().message
 }
 
 pub fn default_title(source_app: Option<&str>) -> String {
@@ -193,10 +186,13 @@ pub async fn start(
     allow_asset_dir(app, &dir);
 
     let handle = Arc::new(handle);
-    let system_error = handle.system_error().map(str::to_string);
-    if let Some(e) = &system_error {
-        tracing::warn!(error = %e, "system audio not captured");
-    }
+    let system_error = handle.system_error().map(|raw| {
+        tracing::warn!(error = %raw, "system audio not captured");
+        minutae_core::platform_errors::sanitize_user_message(
+            raw,
+            "System audio couldn't be captured.",
+        )
+    });
     let ticker = tauri::async_runtime::spawn(ticker(app.clone(), handle.clone()))
         .inner()
         .abort_handle();
@@ -258,6 +254,7 @@ pub async fn stop(app: &AppHandle) -> Result<MeetingId, String> {
             drop(guard);
             return signal.wait().await;
         }
+        tracing::info!(name: "meeting.stop", stage = "meeting.stop", meeting_id = %r.meeting.id);
         r.phase = RecordingPhase::Stopping;
         (
             r.handle.clone(),
@@ -894,6 +891,46 @@ pub async fn recover(app: &AppHandle) {
     emit_meetings_changed(app, None);
 }
 
+/// Pure meeting policy: digital silence is advisory; only actual mic loss or a
+/// failed mic writer stops the meeting. Keep raw stream errors in the logs.
+fn meeting_stop_message(event: &CaptureEvent) -> Option<&str> {
+    match event {
+        CaptureEvent::TrackLost {
+            track: Track::Mic,
+            message,
+        }
+        | CaptureEvent::WriteFailed {
+            track: Track::Mic,
+            message,
+        } => Some(message),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct MicNotifications {
+    notified: bool,
+}
+
+impl MicNotifications {
+    fn body(&mut self, event: &CaptureEvent) -> Option<String> {
+        match event {
+            CaptureEvent::MicSilent { since_ms, .. } if !self.notified => {
+                let seconds = since_ms / 1000;
+                Some(format!(
+                    "Microphone is sending no sound since {}:{:02}. Check mute or the input device. Recording continues.",
+                    seconds / 60,
+                    seconds % 60
+                ))
+            }
+            CaptureEvent::MicSoundReturned { .. } if std::mem::take(&mut self.notified) => {
+                Some("Microphone sound is back.".into())
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Surfaces live capture problems (device unplugged, disk full) instead of silently
 /// recording silence. System-audio trouble degrades the meeting to mic-only and shows
 /// the reason; losing the mic (or failing to write it) stops and saves what was recorded.
@@ -903,6 +940,7 @@ async fn watch_capture(
     mut rx: tokio::sync::broadcast::Receiver<CaptureEvent>,
 ) {
     use tauri_plugin_notification::NotificationExt;
+    let mut mic_notifications = MicNotifications::default();
     loop {
         let ev = match rx.recv().await {
             Ok(ev) => ev,
@@ -917,9 +955,42 @@ async fn watch_capture(
         if !still_ours {
             return;
         }
+        if let Some(message) = meeting_stop_message(&ev) {
+            tracing::error!(%message, "microphone lost; stopping recording");
+            let user_msg = minutae_core::platform_errors::sanitize_user_message(
+                message,
+                "The microphone stopped unexpectedly.",
+            );
+            let _ = app
+                .notification()
+                .builder()
+                .title("Recording stopped")
+                .body(format!("{user_msg} What was recorded so far is saved."))
+                .show();
+            let _ = stop(&app).await;
+            return;
+        }
+        if let Some(body) = mic_notifications.body(&ev) {
+            let shown = app
+                .notification()
+                .builder()
+                .title("Microphone sound")
+                .body(body)
+                .show()
+                .is_ok();
+            if matches!(ev, CaptureEvent::MicSilent { .. }) {
+                mic_notifications.notified = shown;
+            }
+        }
         match ev {
             CaptureEvent::StreamError { track, message } => {
                 tracing::warn!(?track, %message, "capture stream error");
+            }
+            CaptureEvent::MicSilent { since_ms, message } => {
+                tracing::warn!(since_ms, %message, "microphone is digitally silent; recording continues");
+            }
+            CaptureEvent::MicSoundReturned { message } => {
+                tracing::info!(%message, "microphone sound returned");
             }
             CaptureEvent::SystemSourceChanged { source } => {
                 tracing::info!(?source, "system audio source changed");
@@ -943,29 +1014,22 @@ async fn watch_capture(
                 message,
             } => {
                 tracing::warn!(%message, "system audio lost");
+                let user_msg = minutae_core::platform_errors::sanitize_user_message(
+                    &message,
+                    "System audio stopped unexpectedly.",
+                );
                 if let Some(r) = st.recording.lock().await.as_mut() {
-                    r.system_error = Some(message);
+                    r.system_error = Some(user_msg);
                 }
                 emit_state(&app).await;
             }
+            // Actual mic failures were handled by the stop policy above.
             CaptureEvent::TrackLost {
-                track: Track::Mic,
-                message,
+                track: Track::Mic, ..
             }
             | CaptureEvent::WriteFailed {
-                track: Track::Mic,
-                message,
-            } => {
-                tracing::error!(%message, "microphone lost; stopping recording");
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("Recording stopped")
-                    .body(format!("{message} What was recorded so far is saved."))
-                    .show();
-                let _ = stop(&app).await;
-                return;
-            }
+                track: Track::Mic, ..
+            } => {}
         }
     }
 }
@@ -973,6 +1037,88 @@ async fn watch_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_capture_policy_keeps_silent_mic_and_system_failures_recording() {
+        for event in [
+            CaptureEvent::MicSilent {
+                since_ms: 12_000,
+                message: "muted".into(),
+            },
+            CaptureEvent::MicSoundReturned {
+                message: "returned".into(),
+            },
+            CaptureEvent::StreamError {
+                track: Track::Mic,
+                message: "raw cpal error".into(),
+            },
+            CaptureEvent::TrackLost {
+                track: Track::System,
+                message: "gone".into(),
+            },
+            CaptureEvent::WriteFailed {
+                track: Track::System,
+                message: "disk".into(),
+            },
+            CaptureEvent::DeviceSwitched {
+                track: Track::Mic,
+                device: None,
+            },
+        ] {
+            assert_eq!(meeting_stop_message(&event), None, "{event:?}");
+        }
+        for event in [
+            CaptureEvent::TrackLost {
+                track: Track::Mic,
+                message: "gone".into(),
+            },
+            CaptureEvent::WriteFailed {
+                track: Track::Mic,
+                message: "disk".into(),
+            },
+        ] {
+            assert!(meeting_stop_message(&event).is_some());
+        }
+    }
+
+    #[test]
+    fn microphone_notifications_follow_notified_runs_and_hide_stream_errors() {
+        let mut notices = MicNotifications::default();
+        let silent = CaptureEvent::MicSilent {
+            since_ms: 12_000,
+            message: "internal".into(),
+        };
+        let returned = CaptureEvent::MicSoundReturned {
+            message: "internal".into(),
+        };
+        assert_eq!(notices.body(&returned), None);
+        assert_eq!(
+            notices.body(&CaptureEvent::StreamError {
+                track: Track::Mic,
+                message: "raw cpal error".into()
+            }),
+            None
+        );
+        assert_eq!(
+            notices.body(&silent).as_deref(),
+            Some(
+                "Microphone is sending no sound since 0:12. Check mute or the input device. Recording continues."
+            )
+        );
+        notices.notified = true; // fake successful desktop notification
+        assert_eq!(notices.body(&silent), None);
+        assert_eq!(
+            notices.body(&returned).as_deref(),
+            Some("Microphone sound is back.")
+        );
+        assert_eq!(notices.body(&returned), None);
+        assert!(
+            notices.body(&silent).is_some(),
+            "later silent runs notify again"
+        );
+        // An unsuccessful notification does not warrant a return notification.
+        assert_eq!(notices.body(&returned), None);
+    }
 
     struct FakeDiscardCapture(std::cell::Cell<bool>);
     impl DiscardCapture for FakeDiscardCapture {

@@ -159,6 +159,7 @@ function setMockHud(hud: HudState) {
 }
 
 let settings: AppSettings = {
+  mcpEnabled: false, mcpIncludeDictations: false,
   appearance: "system", launchAtLogin: true, autoDetectMeetings: true, promptDelaySeconds: 5, stopWhenCallEnds: true,
   includeSystemAudio: true, microphone: null, recordShortcut: "CommandOrControl+Alt+R", transcribeWhere: "local",
   whisperModel: "small", language: null, labelSpeakers: true, liveCaptions: true, echoCancellation: "auto", transportOrder: ["codexCli", "ollama", "grokCli"],
@@ -167,7 +168,7 @@ let settings: AppSettings = {
   dictationDefaultShape: null, dictationShapeEdits: {}, dictationStartSound: false,
   dictationAppRules: empty ? [] : mockApps.slice(0, 4).map(({ app, displayName, suggestedPreset }) =>
     ({ app, displayName, preset: suggestedPreset ?? "tidy" })),
-  dictationRetentionDays: null, vocabulary: ["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"], deleteAudioAfterDays: 30, recordingsPath: null,
+  dictationModelIdleUnloadMinutes: 30, dictationRetentionDays: null, vocabulary: ["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"], deleteAudioAfterDays: 30, recordingsPath: null,
 };
 
 const groups: DayGroup[] = [
@@ -950,6 +951,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return r(undefined);
     }
     case "dismiss_dictation_hud": setMockHud({ state: "idle" }); return r(undefined);
+    case "finish_dictation":
+      if (mockHud.state === "listening") setMockHud({ state: "processing" });
+      return r(undefined);
     case "dismiss_dictation_error":
       if (mockHud.state === "error") setMockHud({ state: "idle" });
       return r(undefined);

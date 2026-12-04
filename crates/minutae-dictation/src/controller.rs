@@ -215,6 +215,7 @@ enum Phase {
 }
 
 struct Listening {
+    model_warm: bool,
     started: Instant,
     pressed_at: Instant,
     created_at: DateTime<Utc>,
@@ -231,6 +232,8 @@ struct Listening {
 }
 
 struct Job {
+    key_up_at: Instant,
+    model_warm: bool,
     session: u64,
     control: Arc<InsertionControl>,
     samples: Vec<f32>,
@@ -240,6 +243,7 @@ struct Job {
     duration_ms: u64,
     vocabulary: Vec<String>,
     keep_audio: bool,
+    audio_notice: Option<String>,
 }
 
 impl DictationController {
@@ -296,6 +300,16 @@ impl DictationController {
     /// mode (`--toggle-dictation` from a desktop shortcut).
     pub fn toggle(&self) {
         self.press(Some(HotkeyMode::Toggle));
+    }
+
+    /// Stop listening and type what was heard, in either mode (the pill's ✓).
+    /// Does nothing unless listening. Stops the mic, so call it off the main thread.
+    pub fn finish(&self) {
+        let mut inner = self.shared.lock();
+        // `stop_and_process` expects Listening; in any other phase it would wedge it.
+        if matches!(inner.phase, Phase::Listening(_)) && !self.shared.is_cancelled() {
+            self.shared.stop_and_process(&mut inner, Instant::now());
+        }
     }
 
     pub fn retry(&self) {
@@ -479,6 +493,7 @@ impl Shared {
     }
 
     fn begin(self: &Arc<Self>, inner: &mut Inner, now: Instant, hotkey_held: bool) {
+        let model_warm = self.deps.stt.prepare();
         inner.undo_target = None;
         let (app, target_id) = self.deps.apps.foreground_target();
         let shape = resolve_shape(
@@ -506,6 +521,7 @@ impl Shared {
         let levels_alive = alive.subscribe();
         let mut max_alive = alive.subscribe();
         let listening = Listening {
+            model_warm,
             started: now,
             pressed_at: now,
             created_at: Utc::now(),
@@ -540,7 +556,7 @@ impl Shared {
     }
 
     async fn forward_levels(
-        &self,
+        self: &Arc<Self>,
         session: u64,
         mut levels: watch::Receiver<f32>,
         mut alive: watch::Receiver<()>,
@@ -554,6 +570,10 @@ impl Shared {
                     let level = levels.borrow_and_update().clamp(0.0, 1.0);
                     let mut inner = self.lock();
                     if inner.session != session {
+                        return;
+                    }
+                    if matches!(inner.phase, Phase::Listening(_)) && self.deps.audio.failed() {
+                        self.stop_and_process(&mut inner, Instant::now());
                         return;
                     }
                     if let Phase::Listening(l) = &inner.phase {
@@ -602,6 +622,7 @@ impl Shared {
         else {
             return;
         };
+        tracing::info!(name: "dictation.key_up", stage = "dictation.key_up", session = inner.session, model_warm = listening.model_warm);
         self.emit(HudState::Processing);
         let samples = match self.deps.audio.stop() {
             Ok(samples) => samples,
@@ -614,6 +635,13 @@ impl Shared {
                 return;
             }
         };
+        let audio_notice = self.deps.audio.notice();
+        if let Some(message) = &audio_notice {
+            self.emit(HudState::Error {
+                message: message.clone(),
+                fix_action: HudFixAction::MicrophoneSettings,
+            });
+        }
         let control = self
             .active_insert()
             .as_ref()
@@ -626,6 +654,8 @@ impl Shared {
         let elapsed = now.duration_since(listening.started);
         let audio_ms = samples.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
         let job = Job {
+            key_up_at: now,
+            model_warm: listening.model_warm,
             session: inner.session,
             control,
             samples,
@@ -639,6 +669,7 @@ impl Shared {
             },
             vocabulary: inner.config.vocabulary.clone(),
             keep_audio: inner.config.keep_audio,
+            audio_notice,
         };
         let this = Arc::clone(self);
         self.handle
@@ -679,17 +710,21 @@ impl Shared {
             if let Some(mut inner) = self.current(job.session) {
                 self.fail(
                     &mut inner,
-                    "No audio was captured".into(),
+                    job.audio_notice
+                        .clone()
+                        .unwrap_or_else(|| "No audio was captured".into()),
                     HudFixAction::MicrophoneSettings,
                 );
             }
             return;
         }
+        let asr_started = Instant::now();
         let transcript = self
             .deps
             .stt
             .transcribe(&job.samples, &job.vocabulary, job.control.cancel_flag())
             .await;
+        tracing::info!(name: "dictation.asr_done", stage = "dictation.asr_done", session = job.session, model_warm = job.model_warm, duration_ms = asr_started.elapsed().as_millis() as u64, ok = transcript.is_ok(), since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64);
         let raw = match transcript {
             Ok(raw) => raw,
             Err(e) => {
@@ -703,7 +738,9 @@ impl Shared {
                 return;
             }
         };
+        let postprocess_started = Instant::now();
         let text = postprocess::process_with_shape(&raw, &job.shape, &job.vocabulary);
+        tracing::info!(name: "dictation.postprocess_done", stage = "dictation.postprocess_done", session = job.session, model_warm = job.model_warm, duration_ms = postprocess_started.elapsed().as_millis() as u64, since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64);
         {
             let Some(mut inner) = self.current(job.session) else {
                 return;
@@ -712,7 +749,11 @@ impl Shared {
                 return;
             }
             if text.is_empty() {
-                self.fail(&mut inner, "No speech detected".into(), HudFixAction::Retry);
+                let (message, action) = match &job.audio_notice {
+                    Some(message) => (message.clone(), HudFixAction::MicrophoneSettings),
+                    None => ("No speech detected".into(), HudFixAction::Retry),
+                };
+                self.fail(&mut inner, message, action);
                 return;
             }
             inner.phase = Phase::Inserting;
@@ -720,6 +761,7 @@ impl Shared {
 
         // Paste only into the app the user started dictating in. If they switched apps while
         // it was transcribing (to a terminal, a chat…), the text goes to the clipboard.
+        let insert_started = Instant::now();
         let now_app = self.deps.apps.frontmost_app();
         let outcome = if app_changed(job.app.as_ref(), now_app.as_ref()) {
             self.deps
@@ -729,6 +771,7 @@ impl Shared {
         } else {
             self.deps.inserter.insert(&text, job.control.clone()).await
         };
+        tracing::info!(name: "dictation.insert_done", stage = "dictation.insert_done", session = job.session, model_warm = job.model_warm, duration_ms = insert_started.elapsed().as_millis() as u64, since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64, outcome = ?outcome);
         let words = postprocess::word_count(&text);
         let mut inner = self.lock();
         if inner.session != job.session {
@@ -761,6 +804,16 @@ impl Shared {
                 self.fail(&mut inner, reason.clone(), HudFixAction::DictationSettings)
             }
             InsertOutcome::Cancelled => unreachable!(),
+        }
+
+        if let Some(message) = job.audio_notice {
+            // Preserve and insert the recognized prefix, then keep the loss warning
+            // visible through the existing persistent HUD error path.
+            inner.phase = Phase::Error;
+            self.emit(HudState::Error {
+                message,
+                fix_action: HudFixAction::MicrophoneSettings,
+            });
         }
 
         let dictation = Dictation {

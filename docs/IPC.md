@@ -185,7 +185,8 @@ default. A quick switch applies to the current dictation only. History keeps the
 | `get_dictation_hud` / `dictation://hud` | Snapshot and event stream, both `HudState`. Listening has the app label and preset. `shortcutPresets` lists successful temporary bindings for the current modifier combination and can be empty. Use `quickPresets` for the digit order (Verbatim, Chat message, Email, Notes and lists, Code & commit). |
 | `switch_dictation_shape(preset)` | Switch to a quick preset during listening. Option/Alt+1–5 is registered only during listening on native shortcut backends. While the dictation hotkey is down, its modifiers are part of the combination. |
 | `set_dictation_hud_interaction(hovered, focused)` | Set pointer-hover and keyboard-focus-within state together. Either pauses the remaining six-second timer for Inserted and Copied. Error has no timer. Idle, Listening and Processing reset it. No current control calls it, and Inserted and Copied receive no pointer events. |
-| `dismiss_dictation_hud` | Hides a result or error. While listening or processing, requests cancellation. No current control calls it. |
+| `dismiss_dictation_hud` | Hides a result or error. While listening or processing, requests cancellation. The pill's ✕ calls it. |
+| `finish_dictation` | While listening, stops and types the text (the pill's ✓). Otherwise does nothing. |
 | `dismiss_dictation_error` | Hides the HUD only while its state is Error; otherwise does nothing, so a late click never cancels a newer dictation. Used by the error pill's Dismiss button; the tray item does the same. |
 | `undo_dictation_insert(resultId)` | Requires a visible Inserted result with `undoAvailable: true`, a matching result ID and the original process instance still frontmost. Native paste does not confirm insertion, so the native HUD currently reports Undo unavailable. |
 | `fix_dictation_error` | Performs the current Error state's `fixAction`. Retry starts a hands-free session. |
@@ -201,7 +202,7 @@ dictated into. It is created click-through on every platform.
 | Linux Wayland | No. Same as X11; placement and visibility depend on the compositor. |
 
 A clickable HUD accepts the pointer only while the current state renders a control the user can
-press (today: Error). In every other state, including Listening, Processing, Inserted and Copied,
+press (Error; Listening ✓ and ✕; Processing ✕). In every other state, including Inserted and Copied,
 clicks pass through to the app underneath. While it accepts the pointer, the whole 320×64 HUD
 window does, not only the pill. `hud_accepts_pointer` in `shell.rs` holds this rule; a state that
 gains a control must be added there. Gate pointer controls on `capabilities.hudInteractive`.
@@ -245,3 +246,21 @@ Browser fixtures use `?state=listening|processing|inserted|inserted-no-undo|copi
 `copied-secure`, `error-transcription`, `error-retry` and `error-insertion`. Browser
 previews simulate the shape editor's design sample. The native Rust command processes
 arbitrary samples.
+
+## Dictation model residency and latency logs
+
+`AppSettings.dictationModelIdleUnloadMinutes` defaults to 30; zero keeps the model resident.
+There is no UI control yet. A configured dictation shortcut requests background warming after
+window creation, and each dictation start requests warming alongside capture. The idle timer
+checks every 30 seconds and never unloads during dictation. Existing meetings may retain a
+reference to an in-use Whisper context until transcription completes.
+
+Log events `dictation.key_up`, `dictation.asr_done`, `dictation.postprocess_done`, and
+`dictation.insert_done` share a `session` and `model_warm` (measured at capture start).
+The stable event name is also emitted as `stage` for text log readers.
+Completion events include `duration_ms` for the stage and `since_key_up_ms` for cumulative
+latency, including capture finalization. Toggle/timeout stops use the same release marker.
+`meeting.stop`, `meeting.transcript_done`, and `meeting.summary_done` share `meeting_id`;
+completion events include stage `duration_ms` and `since_stop_ms` from the persisted recording
+end time (wall clock, including queue time; absent for imports without an end time).
+These logs contain timing metadata, never dictated text.

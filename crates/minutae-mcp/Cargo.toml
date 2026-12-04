@@ -1,0 +1,18 @@
+[package]
+name = "minutae-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+minutae-core.workspace = true
+minutae-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io"] }
+
+[dev-dependencies]
+tempfile = "3"

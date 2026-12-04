@@ -31,6 +31,7 @@ pub struct MicSource {
     settings: Arc<RwLock<AppSettings>>,
     active: Mutex<Option<(RecordingHandle, PathBuf, Arc<AtomicBool>)>>,
     level_tx: watch::Sender<f32>,
+    notice: Mutex<Option<String>>,
 }
 
 impl MicSource {
@@ -39,6 +40,7 @@ impl MicSource {
             settings,
             active: Mutex::new(None),
             level_tx: watch::channel(0.0).0,
+            notice: Mutex::new(None),
         }
     }
 }
@@ -51,6 +53,7 @@ impl AudioSource for MicSource {
             let _ = h.stop();
             let _ = std::fs::remove_dir_all(dir);
         }
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let device = self
             .settings
             .read()
@@ -91,11 +94,27 @@ impl AudioSource for MicSource {
         };
         stop.store(true, Ordering::SeqCst);
         let tracks = handle.stop();
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = handle.microphone_notice();
         let samples = tracks
             .map_err(anyhow::Error::from)
             .and_then(|t| Ok(minutae_asr::read_wav_16k_mono(&t.mic)?));
         let _ = std::fs::remove_dir_all(&dir);
         samples
+    }
+
+    fn failed(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(handle, _, _)| handle.microphone_failed())
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn levels(&self) -> watch::Receiver<f32> {
@@ -108,6 +127,7 @@ pub struct WhisperStt {
     pub settings: Arc<RwLock<AppSettings>>,
     pub models: ModelManager,
     pub cache: Arc<TranscriberCache>,
+    warmer: crate::model_warmth::ModelWarmer,
 }
 
 /// The configured model when it is tiny/base and installed, else the smallest installed one.
@@ -128,6 +148,10 @@ pub fn dictation_model(models: &ModelManager, preferred: WhisperModel) -> Option
 
 #[async_trait]
 impl SpeechToText for WhisperStt {
+    fn prepare(&self) -> bool {
+        self.warmer.request()
+    }
+
     async fn transcribe(
         &self,
         samples: &[f32],
@@ -148,6 +172,7 @@ impl SpeechToText for WhisperStt {
             .map_err(|f| anyhow::anyhow!(f.message))?;
         let opts = TranscribeOptions {
             cancel: Some(cancel),
+            speech_gate: true,
             language: settings
                 .language
                 .clone()
@@ -162,14 +187,114 @@ impl SpeechToText for WhisperStt {
     }
 }
 
+struct DictationModelLifecycle {
+    app: AppHandle,
+    held: Arc<Mutex<Option<Arc<minutae_asr::WhisperTranscriber>>>>,
+}
+
+#[async_trait]
+impl crate::model_warmth::ModelLifecycle for DictationModelLifecycle {
+    fn enabled(&self) -> bool {
+        !crate::shell::is_quitting()
+            && !self
+                .app
+                .state::<AppState>()
+                .settings()
+                .dictation_hotkey
+                .trim()
+                .is_empty()
+    }
+    fn is_warm(&self) -> bool {
+        let st = self.app.state::<AppState>();
+        let settings = st.settings();
+        dictation_model(&st.models, settings.whisper_model)
+            .is_some_and(|model| st.transcribers.is_loaded(model))
+    }
+    fn busy(&self) -> bool {
+        self.app
+            .state::<AppState>()
+            .dictation
+            .get()
+            .is_some_and(|c| {
+                matches!(
+                    c.state(),
+                    minutae_dictation::DictationState::Listening
+                        | minutae_dictation::DictationState::Processing
+                        | minutae_dictation::DictationState::Inserting
+                )
+            })
+    }
+    fn idle_timeout(&self) -> Duration {
+        Duration::from_secs(
+            u64::from(
+                self.app
+                    .state::<AppState>()
+                    .settings()
+                    .dictation_model_idle_unload_minutes,
+            ) * 60,
+        )
+    }
+    async fn preload(&self) -> anyhow::Result<()> {
+        let app = self.app.clone();
+        let held = self.held.clone();
+        tokio::task::spawn_blocking(move || {
+            let st = app.state::<AppState>();
+            let Some(model) = dictation_model(&st.models, st.settings().whisper_model) else {
+                return Ok(());
+            };
+            let transcriber = st
+                .transcribers
+                .get(&st.models, model)
+                .map_err(|e| anyhow::anyhow!(e.message))?;
+            let started = std::time::Instant::now();
+            let warm = transcriber.is_loaded();
+            let result = transcriber.preload();
+            tracing::info!(name: "dictation.model_preload", stage = "dictation.model_preload", model = ?model, model_warm = warm, duration_ms = started.elapsed().as_millis() as u64, ok = result.is_ok());
+            result?;
+            let old = held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(transcriber.clone());
+            if let Some(old) = old
+                && !Arc::ptr_eq(&old, &transcriber)
+            {
+                old.unload();
+            }
+            Ok(())
+        })
+        .await?
+    }
+    async fn unload(&self) {
+        let held = self.held.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            if let Some(t) = held.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                t.unload();
+                tracing::info!(name: "dictation.model_unloaded", stage = "dictation.model_unloaded", "idle dictation model unloaded");
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error, "dictation model unload failed");
+        }
+    }
+}
+
 pub fn init(app: &AppHandle, rt: tokio::runtime::Handle) {
     let st = app.state::<AppState>();
+    let warmer = crate::model_warmth::ModelWarmer::start(
+        Arc::new(DictationModelLifecycle {
+            app: app.clone(),
+            held: Arc::new(Mutex::new(None)),
+        }),
+        &rt,
+    );
     let deps = DictationDeps {
         audio: Arc::new(MicSource::new(st.settings.clone())),
         stt: Arc::new(WhisperStt {
             settings: st.settings.clone(),
             models: st.models.clone(),
             cache: st.transcribers.clone(),
+            warmer,
         }),
         inserter: Arc::new(SystemInserter::default()),
         apps: Arc::new(SystemAppIdentityLookup),
@@ -232,6 +357,7 @@ pub(crate) enum HudCommand {
     Switch(ShapePreset),
     Interaction { hovered: bool, focused: bool },
     Dismiss,
+    Finish,
     DismissError,
     Undo(uuid::Uuid),
     Fix,
@@ -282,6 +408,12 @@ fn handle_hud_request(
                 }
             }
             HudCommand::Dismiss => hide = true,
+            // Ignored unless listening, so a late click does nothing.
+            HudCommand::Finish => {
+                if matches!(hud, HudState::Listening { .. }) {
+                    send_key(app, DictationKey::Finish);
+                }
+            }
             // An error button or tray click queued during an error must never dismiss a
             // newer session.
             HudCommand::DismissError => hide = matches!(hud, HudState::Error { .. }),
@@ -585,6 +717,8 @@ pub enum DictationKey {
     Retry,
     /// `--toggle-dictation`: start or stop whatever the hotkey mode.
     Toggle,
+    /// Stop listening and type the text.
+    Finish,
 }
 
 /// Queue a key event for the dictation worker.
@@ -613,6 +747,7 @@ fn spawn_key_worker(app: &AppHandle) {
                         DictationKey::Up => c.key_up(),
                         DictationKey::Toggle => c.toggle(),
                         DictationKey::Cancel => c.finish_cancel(),
+                        DictationKey::Finish => c.finish(),
                         DictationKey::Shape(preset) => {
                             c.switch_shape(preset);
                         }

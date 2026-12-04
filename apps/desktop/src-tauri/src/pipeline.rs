@@ -100,9 +100,17 @@ impl Drop for SetOnDrop {
 }
 
 pub fn internal(msg: &str) -> Failure {
+    tracing::error!(detail = %msg, "pipeline internal failure");
+    if let Some(f) = minutae_core::platform_errors::failure_from_platform_text(msg) {
+        return f;
+    }
+    let clean = minutae_core::platform_errors::sanitize_user_message(
+        msg,
+        "Something went wrong. Please try again.",
+    );
     Failure {
         kind: FailureKind::Internal,
-        message: format!("Something went wrong: {msg}"),
+        message: format!("Something went wrong: {clean}"),
         fix: Some("Retry".into()),
     }
 }
@@ -125,14 +133,15 @@ fn cancelled() -> Failure {
 }
 
 async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<(), Failure> {
+    let stage_started = std::time::Instant::now();
     let store = ctx.store().clone();
     let settings = host.settings();
-    if let Some(m) = store
+    let meeting = store
         .call(move |s| s.get_meeting(id))
         .await
-        .map_err(store_failure)?
-        && m.status != MeetingStatus::Processing
-    {
+        .map_err(store_failure)?;
+    let stopped_at = meeting.as_ref().and_then(|m| m.ended_at);
+    if meeting.is_some_and(|m| m.status != MeetingStatus::Processing) {
         store
             .call(move |s| s.set_meeting_status(id, MeetingStatus::Processing, None))
             .await
@@ -256,6 +265,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         })
         .await
         .map_err(store_failure)?;
+    tracing::info!(name: "meeting.transcript_done", stage = "meeting.transcript_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = stopped_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Transcribing, 1.0, None);
     ctx.enqueue(minutae_jobs::NewJob::new(
         JobKind::Diarize,
@@ -444,6 +454,7 @@ async fn summarize_step(
     id: MeetingId,
     refresh: bool,
 ) -> Result<(), Failure> {
+    let stage_started = std::time::Instant::now();
     let store = ctx.store().clone();
     let settings = host.settings();
     ctx.progress(Stage::Summarizing, 0.05, None);
@@ -552,6 +563,7 @@ async fn summarize_step(
         })
         .await
         .map_err(store_failure)?;
+    tracing::info!(name: "meeting.summary_done", stage = "meeting.summary_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = meeting.ended_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Summarizing, 1.0, None);
     if refresh {
         return Ok(());
@@ -993,20 +1005,15 @@ mod tests {
     }
 
     async fn wait_status(store: &Store, id: MeetingId, want: MeetingStatus) -> Meeting {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
+        minutae_core::test_util::wait_for_async(Duration::from_secs(10), || {
             let m = store.get_meeting(id).unwrap().unwrap();
-            if m.status == want {
-                return m;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "meeting stuck in {:?} ({:?})",
-                m.status,
-                m.failure
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            (m.status == want).then_some(m)
+        })
+        .await
+        .unwrap_or_else(|| {
+            let m = store.get_meeting(id).unwrap().unwrap();
+            panic!("meeting stuck in {:?} ({:?})", m.status, m.failure);
+        })
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1047,6 +1054,11 @@ mod tests {
                 .unwrap()
                 .contains("## Summary")
         );
+        // `Done` is stored before `summary_ready` fires, so wait for the notification.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while host.ready.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(host.ready.lock().unwrap().as_slice(), &[id]);
         assert_eq!(host.transcriber.calls(), 2, "both tracks transcribed");
         // Whisper usage row (free, on-device).
@@ -1123,23 +1135,21 @@ mod tests {
             .enqueue(JobKind::Transcribe, json!({}), Some(id))
             .await
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !slow.started.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "transcription never started"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let t0 = std::time::Instant::now();
+        assert!(
+            minutae_core::test_util::wait_until_async(Duration::from_secs(5), || {
+                slow.started.load(Ordering::SeqCst)
+            })
+            .await,
+            "transcription never started"
+        );
         assert!(runner.cancel(job).await.unwrap());
-        while !slow.saw_cancel.load(Ordering::SeqCst) {
-            assert!(
-                t0.elapsed() < Duration::from_secs(2),
-                "whisper kept running after the job was cancelled"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        assert!(
+            minutae_core::test_util::wait_until_async(Duration::from_secs(2), || {
+                slow.saw_cancel.load(Ordering::SeqCst)
+            })
+            .await,
+            "whisper kept running after the job was cancelled"
+        );
         let m = wait_status(&store, id, MeetingStatus::Failed).await;
         assert_eq!(m.failure.unwrap().kind, FailureKind::Cancelled);
         runner.shutdown().await;
