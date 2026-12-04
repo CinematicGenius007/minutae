@@ -1,7 +1,7 @@
 # minutae-bench
 
 Accuracy and latency bench for Minutae's speech-to-text. It runs the same code the
-app runs (`WhisperTranscriber` from `minutae-asr`, then the dictation
+app runs (`WhisperTranscriber` with the dictation speech gate, then the dictation
 post-processing `postprocess::process_with_shape` with the default shape) over a
 corpus of WAV files, and scores the result. Method and the keep rule are in
 [`docs/accuracy.md`](../../docs/accuracy.md).
@@ -62,6 +62,7 @@ cargo run --release -p minutae-bench -- asr \
 | `--beam N` | beam search width; default greedy (what dictation uses) |
 | `--threads N` | CPU threads; default min(cores, 8) |
 | `--no-gpu` | CPU only (no Metal / Vulkan / CUDA) |
+| `--no-speech-gate` | bypasses the dictation gate for the meeting ASR path. Score with `--field raw` to exclude dictation post-processing |
 | `--limit N` | first N clips only |
 
 Use `--release`: a debug build is several times slower and its latency numbers mean nothing.

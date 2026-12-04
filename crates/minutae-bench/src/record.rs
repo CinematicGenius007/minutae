@@ -30,6 +30,9 @@ pub struct RunSettings {
     /// `None` = whisper default (min(cores, 8)).
     pub threads: Option<u32>,
     pub gpu: bool,
+    /// Older records predate the gate and always decoded the input.
+    #[serde(default)]
+    pub speech_gate: bool,
     /// Dictation shape used for `final` (`"tidy"` = the default shape).
     pub shape: String,
 }

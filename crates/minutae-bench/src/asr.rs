@@ -48,6 +48,7 @@ pub fn run(
         language: run.settings.language.clone(),
         threads: run.settings.threads,
         beam_size: run.settings.beam_size,
+        speech_gate: run.settings.speech_gate,
         ..Default::default()
     }
     .with_vocabulary(&run.settings.vocabulary);
@@ -151,6 +152,7 @@ mod tests {
                 beam_size: None,
                 threads: Some(2),
                 gpu: false,
+                speech_gate: true,
                 shape: "tidy".into(),
             },
             load_ms: Some(12.0),
@@ -165,15 +167,21 @@ mod tests {
         assert_eq!((recs[0].load_ms, recs[1].load_ms), (Some(12.0), None));
         assert!((recs[0].audio_s - 2.0).abs() < 1e-9);
         assert!((recs[1].audio_s - 1.0).abs() < 1e-3);
-        let lines: Vec<HypRecord> = String::from_utf8(out)
+        let mut lines: Vec<HypRecord> = String::from_utf8(out)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
+        for (line, record) in lines.iter_mut().zip(&recs) {
+            // Allow for float rounding during the JSON round trip.
+            assert!((line.decode_ms - record.decode_ms).abs() < 1e-6);
+            line.decode_ms = record.decode_ms;
+        }
         assert_eq!(lines, recs);
         let json = serde_json::to_value(&recs[0]).unwrap();
         assert_eq!(json["final"], "Hello there.");
         assert_eq!(json["settings"]["threads"], 2);
+        assert_eq!(json["settings"]["speech_gate"], true);
     }
 
     #[test]
@@ -190,6 +198,7 @@ mod tests {
                 beam_size: None,
                 threads: None,
                 gpu: false,
+                speech_gate: true,
                 shape: "tidy".into(),
             },
             load_ms: None,

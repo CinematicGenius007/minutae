@@ -185,6 +185,19 @@ impl Transcriber for WhisperTranscriber {
         opts: &TranscribeOptions,
         progress: Option<ProgressFn>,
     ) -> Result<Vec<Segment>> {
+        if opts.speech_gate && !crate::speech_gate::has_speech(samples) {
+            if opts
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                return Err(AsrError::Cancelled);
+            }
+            if let Some(cb) = progress {
+                cb(1.0);
+            }
+            return Ok(Vec::new());
+        }
         // whisper.cpp needs at least ~1 s of audio; pad short clips with silence.
         const MIN_SAMPLES: usize = 16_000 + 1_600;
         let padded;
@@ -316,6 +329,26 @@ mod tests {
         assert!(is_non_speech("   "));
         assert!(!is_non_speech("Hello (world)"));
         assert!(!is_non_speech("[a] and [b]"));
+    }
+
+    #[test]
+    fn gated_silence_skips_model_loading_and_respects_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = WhisperTranscriber::new(dir.path().join("ggml-missing.bin"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let opts = TranscribeOptions {
+            speech_gate: true,
+            cancel: Some(cancel.clone()),
+            ..Default::default()
+        };
+        let silence = [0.0; 16_000];
+        assert_eq!(t.transcribe_text(&silence, &opts).unwrap(), "");
+        assert!(!t.is_loaded());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            t.transcribe_text(&silence, &opts),
+            Err(AsrError::Cancelled)
+        ));
     }
 
     #[test]

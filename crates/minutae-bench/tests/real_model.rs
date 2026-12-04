@@ -13,7 +13,7 @@ use minutae_bench::record::{ManifestEntry, RunSettings};
 
 #[test]
 #[ignore = "needs a downloaded Whisper model"]
-fn transcribes_synthetic_silence_with_real_model() {
+fn skips_synthetic_silence_with_real_model() {
     let model = std::env::var("MINUTAE_BENCH_MODEL").unwrap_or_else(|_| "base".into());
     let dir = std::env::var_os("MINUTAE_BENCH_MODELS_DIR")
         .map(Into::into)
@@ -35,6 +35,7 @@ fn transcribes_synthetic_silence_with_real_model() {
     w.finalize().unwrap();
 
     let t = WhisperTranscriber::new(&path);
+    t.preload().unwrap();
     let run = AsrRun {
         transcriber: &t,
         model: model.clone(),
@@ -45,6 +46,7 @@ fn transcribes_synthetic_silence_with_real_model() {
             beam_size: None,
             threads: None,
             gpu: true,
+            speech_gate: true,
             shape: "tidy".into(),
         },
         load_ms: None,
@@ -59,6 +61,8 @@ fn transcribes_synthetic_silence_with_real_model() {
     t.unload_and_wait(Duration::from_secs(30));
     let recs = recs.unwrap();
     assert_eq!(recs.len(), 1);
+    assert!(recs[0].raw.is_empty());
+    assert!(recs[0].final_text.is_empty());
     assert!(recs[0].decode_ms > 0.0);
     assert!((recs[0].audio_s - 2.0).abs() < 1e-9);
     assert_eq!(recs[0].model_sha256.len(), 64);

@@ -12,7 +12,9 @@ for changing a default, and the results so far. The tool is
 the dictation post-processing `postprocess::process_with_shape` with the default
 shape (Tidy). Both texts are kept: `raw` (Whisper) and `final` (what dictation
 would type). Audio comes from WAV files only, never the microphone, and is loaded
-with the app's own `read_wav_16k_mono`.
+with the app's own `read_wav_16k_mono`. The bench defaults to the dictation
+speech gate. To measure meeting ASR, run with `--no-speech-gate` and score
+`--field raw`.
 
 **Corpus.** `scripts/fetch-bench-corpus.sh <dir> <N>` builds it outside the repo:
 

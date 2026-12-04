@@ -148,6 +148,7 @@ impl SpeechToText for WhisperStt {
             .map_err(|f| anyhow::anyhow!(f.message))?;
         let opts = TranscribeOptions {
             cancel: Some(cancel),
+            speech_gate: true,
             language: settings
                 .language
                 .clone()

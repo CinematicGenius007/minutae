@@ -281,6 +281,7 @@ pub(crate) mod tests {
                 beam_size: None,
                 threads: None,
                 gpu: false,
+                speech_gate: false,
                 shape: "tidy".into(),
             },
             os: String::new(),

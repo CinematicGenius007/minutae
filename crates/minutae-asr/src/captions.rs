@@ -614,6 +614,7 @@ impl CaptionEngine {
         let stop = Arc::new(AtomicBool::new(false));
         opts.cancel = Some(stop.clone());
         opts.short_clip = cfg.short_clip;
+        opts.speech_gate = true;
         let shared = Arc::new(Shared {
             core: Mutex::new(CaptionCore::new(cfg)),
             wake: Condvar::new(),
