@@ -240,6 +240,7 @@ struct Job {
     duration_ms: u64,
     vocabulary: Vec<String>,
     keep_audio: bool,
+    audio_notice: Option<String>,
 }
 
 impl DictationController {
@@ -540,7 +541,7 @@ impl Shared {
     }
 
     async fn forward_levels(
-        &self,
+        self: &Arc<Self>,
         session: u64,
         mut levels: watch::Receiver<f32>,
         mut alive: watch::Receiver<()>,
@@ -554,6 +555,10 @@ impl Shared {
                     let level = levels.borrow_and_update().clamp(0.0, 1.0);
                     let mut inner = self.lock();
                     if inner.session != session {
+                        return;
+                    }
+                    if matches!(inner.phase, Phase::Listening(_)) && self.deps.audio.failed() {
+                        self.stop_and_process(&mut inner, Instant::now());
                         return;
                     }
                     if let Phase::Listening(l) = &inner.phase {
@@ -614,6 +619,13 @@ impl Shared {
                 return;
             }
         };
+        let audio_notice = self.deps.audio.notice();
+        if let Some(message) = &audio_notice {
+            self.emit(HudState::Error {
+                message: message.clone(),
+                fix_action: HudFixAction::MicrophoneSettings,
+            });
+        }
         let control = self
             .active_insert()
             .as_ref()
@@ -639,6 +651,7 @@ impl Shared {
             },
             vocabulary: inner.config.vocabulary.clone(),
             keep_audio: inner.config.keep_audio,
+            audio_notice,
         };
         let this = Arc::clone(self);
         self.handle
@@ -679,7 +692,9 @@ impl Shared {
             if let Some(mut inner) = self.current(job.session) {
                 self.fail(
                     &mut inner,
-                    "No audio was captured".into(),
+                    job.audio_notice
+                        .clone()
+                        .unwrap_or_else(|| "No audio was captured".into()),
                     HudFixAction::MicrophoneSettings,
                 );
             }
@@ -712,7 +727,11 @@ impl Shared {
                 return;
             }
             if text.is_empty() {
-                self.fail(&mut inner, "No speech detected".into(), HudFixAction::Retry);
+                let (message, action) = match &job.audio_notice {
+                    Some(message) => (message.clone(), HudFixAction::MicrophoneSettings),
+                    None => ("No speech detected".into(), HudFixAction::Retry),
+                };
+                self.fail(&mut inner, message, action);
                 return;
             }
             inner.phase = Phase::Inserting;
@@ -761,6 +780,16 @@ impl Shared {
                 self.fail(&mut inner, reason.clone(), HudFixAction::DictationSettings)
             }
             InsertOutcome::Cancelled => unreachable!(),
+        }
+
+        if let Some(message) = job.audio_notice {
+            // Preserve and insert the recognized prefix, then keep the loss warning
+            // visible through the existing persistent HUD error path.
+            inner.phase = Phase::Error;
+            self.emit(HudState::Error {
+                message,
+                fix_action: HudFixAction::MicrophoneSettings,
+            });
         }
 
         let dictation = Dictation {

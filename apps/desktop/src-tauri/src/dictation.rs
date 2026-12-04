@@ -31,6 +31,7 @@ pub struct MicSource {
     settings: Arc<RwLock<AppSettings>>,
     active: Mutex<Option<(RecordingHandle, PathBuf, Arc<AtomicBool>)>>,
     level_tx: watch::Sender<f32>,
+    notice: Mutex<Option<String>>,
 }
 
 impl MicSource {
@@ -39,6 +40,7 @@ impl MicSource {
             settings,
             active: Mutex::new(None),
             level_tx: watch::channel(0.0).0,
+            notice: Mutex::new(None),
         }
     }
 }
@@ -51,6 +53,7 @@ impl AudioSource for MicSource {
             let _ = h.stop();
             let _ = std::fs::remove_dir_all(dir);
         }
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let device = self
             .settings
             .read()
@@ -91,11 +94,27 @@ impl AudioSource for MicSource {
         };
         stop.store(true, Ordering::SeqCst);
         let tracks = handle.stop();
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = handle.microphone_notice();
         let samples = tracks
             .map_err(anyhow::Error::from)
             .and_then(|t| Ok(minutae_asr::read_wav_16k_mono(&t.mic)?));
         let _ = std::fs::remove_dir_all(&dir);
         samples
+    }
+
+    fn failed(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(handle, _, _)| handle.microphone_failed())
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn levels(&self) -> watch::Receiver<f32> {

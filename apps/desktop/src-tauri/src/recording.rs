@@ -920,6 +920,14 @@ async fn watch_capture(
         match ev {
             CaptureEvent::StreamError { track, message } => {
                 tracing::warn!(?track, %message, "capture stream error");
+                if track == Track::Mic {
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title("Microphone problem")
+                        .body(&message)
+                        .show();
+                }
             }
             CaptureEvent::SystemSourceChanged { source } => {
                 tracing::info!(?source, "system audio source changed");

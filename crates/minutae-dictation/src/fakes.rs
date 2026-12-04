@@ -20,6 +20,8 @@ use crate::{
 pub struct FakeAudio {
     pub samples: Mutex<Vec<f32>>,
     pub fail_start: Mutex<bool>,
+    pub notice: Mutex<Option<String>>,
+    pub failed: AtomicBool,
     pub starts: Mutex<u32>,
     pub stops: Mutex<u32>,
     level: watch::Sender<f32>,
@@ -30,6 +32,8 @@ impl FakeAudio {
         Arc::new(Self {
             samples: Mutex::new(samples),
             fail_start: Mutex::new(false),
+            notice: Mutex::new(None),
+            failed: AtomicBool::new(false),
             starts: Mutex::new(0),
             stops: Mutex::new(0),
             level: watch::channel(0.0).0,
@@ -66,6 +70,14 @@ impl AudioSource for FakeAudio {
     fn stop(&self) -> anyhow::Result<Vec<f32>> {
         *self.stops.lock().unwrap() += 1;
         Ok(self.samples.lock().unwrap().clone())
+    }
+
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().clone()
     }
 
     fn levels(&self) -> watch::Receiver<f32> {
