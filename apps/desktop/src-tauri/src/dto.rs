@@ -1232,6 +1232,8 @@ mod tests {
         assert_keys(
             &AppSettings::default(),
             &[
+                "mcpEnabled",
+                "mcpIncludeDictations",
                 "appearance",
                 "launchAtLogin",
                 "autoDetectMeetings",
@@ -1267,6 +1269,8 @@ mod tests {
             ],
         );
         let v = serde_json::to_value(AppSettings::default()).unwrap();
+        assert_eq!(v["mcpEnabled"], false);
+        assert_eq!(v["mcpIncludeDictations"], false);
         assert!(v["dictationRetentionDays"].is_null());
         assert_eq!(
             v["transportOrder"],

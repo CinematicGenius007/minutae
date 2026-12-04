@@ -35,6 +35,7 @@ export const api = {
   shortcutStatus: () => call<ShortcutStatus>("shortcut_status"),
   /** Opens the desktop's own shortcut settings (portal ConfigureShortcuts). */
   configureShortcuts: () => call<void>("configure_shortcuts"),
+  // Includes mcpEnabled and mcpIncludeDictations; Connected apps UI follows in MCP-02.
   getSettings: () => call<AppSettings>("get_settings"),
   /** E.g. `{ echoCancellation: "off" }`; applies from the next transcription (and Retry). */
   updateSettings: (patch: Partial<AppSettings>) => call<AppSettings>("update_settings", { patch }),

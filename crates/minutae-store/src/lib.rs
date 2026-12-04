@@ -8,6 +8,7 @@
 //!   [`Store::call`], which runs the closure on Tokio's blocking pool.
 
 mod dictations;
+pub mod export;
 mod import;
 mod jobs;
 mod meeting_content;
@@ -118,6 +119,18 @@ impl Store {
             readers.push(Mutex::new(r));
         }
         Ok(Self::from_parts(writer, readers))
+    }
+
+    /// Open an existing database strictly read-only, without migrations or directory creation.
+    /// WAL readers coexist with the desktop writer; never use immutable mode here.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(Self::from_parts(conn, Vec::new()))
     }
 
     /// Open the default database at `minutae_core::paths::database_file()`.

@@ -200,6 +200,7 @@ export type Transport = "codexCli" | "grokCli" | "ollama" | "api";
 export type EchoCancelMode = "auto" | "off";
 
 export interface AppSettings {
+  mcpEnabled: boolean; mcpIncludeDictations: boolean;
   appearance: Appearance; launchAtLogin: boolean; autoDetectMeetings: boolean; promptDelaySeconds: number;
   stopWhenCallEnds: boolean; includeSystemAudio: boolean; microphone: string | null; recordShortcut: string;
   transcribeWhere: "local" | "cloud"; whisperModel: WhisperModel; language: string | null; labelSpeakers: boolean;

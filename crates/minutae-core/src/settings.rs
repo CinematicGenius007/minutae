@@ -72,6 +72,10 @@ pub enum HotkeyMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
+    /// Allow connected MCP clients to read meetings.
+    pub mcp_enabled: bool,
+    /// Separately opt in to sharing dictations.
+    pub mcp_include_dictations: bool,
     // General
     pub appearance: Appearance,
     pub launch_at_login: bool,
@@ -122,6 +126,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            mcp_enabled: false,
+            mcp_include_dictations: false,
             appearance: Appearance::System,
             launch_at_login: true,
             auto_detect_meetings: true,
@@ -204,6 +210,8 @@ mod tests {
     fn partial_json_fills_defaults() {
         let s: AppSettings = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
         assert_eq!(s.appearance, Appearance::Dark);
+        assert!(!s.mcp_enabled);
+        assert!(!s.mcp_include_dictations);
         assert_eq!(s.dictation_retention_days, None);
         assert_eq!(s.prompt_delay_seconds, 5);
         assert_eq!(s.echo_cancellation, EchoCancelMode::Auto);

@@ -159,6 +159,7 @@ function setMockHud(hud: HudState) {
 }
 
 let settings: AppSettings = {
+  mcpEnabled: false, mcpIncludeDictations: false,
   appearance: "system", launchAtLogin: true, autoDetectMeetings: true, promptDelaySeconds: 5, stopWhenCallEnds: true,
   includeSystemAudio: true, microphone: null, recordShortcut: "CommandOrControl+Alt+R", transcribeWhere: "local",
   whisperModel: "small", language: null, labelSpeakers: true, liveCaptions: true, echoCancellation: "auto", transportOrder: ["codexCli", "ollama", "grokCli"],
