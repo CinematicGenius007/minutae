@@ -337,7 +337,9 @@ impl SystemInserter {
 trait PasteClipboard {
     fn snapshot(&mut self) -> Snapshot;
     fn read_text(&mut self) -> Option<String>;
-    fn write_text(&mut self, text: &str) -> Result<(), arboard::Error>;
+    /// Stage dictation with platform hints that exclude it from clipboard history.
+    fn write_transient_text(&mut self, text: &str) -> Result<(), arboard::Error>;
+    /// Restore through the ordinary clipboard path, without dictation markers.
     fn restore(&mut self, saved: Snapshot) -> Result<(), arboard::Error>;
 }
 
@@ -350,8 +352,8 @@ impl PasteClipboard for arboard::Clipboard {
         self.get_text().ok()
     }
 
-    fn write_text(&mut self, text: &str) -> Result<(), arboard::Error> {
-        self.set_text(text)
+    fn write_transient_text(&mut self, text: &str) -> Result<(), arboard::Error> {
+        platform::clipboard::write_transient_text(self, text)
     }
 
     fn restore(&mut self, saved: Snapshot) -> Result<(), arboard::Error> {
@@ -368,7 +370,7 @@ fn paste_with_clipboard(
     wait_for_paste: impl FnOnce(),
 ) -> InsertOutcome {
     let saved = clipboard.snapshot();
-    if let Err(e) = clipboard.write_text(text) {
+    if let Err(e) = clipboard.write_transient_text(text) {
         return InsertOutcome::Failed(format!("couldn't write the clipboard: {e}"));
     }
     settle();
@@ -543,7 +545,7 @@ mod tests {
         );
     }
 
-    struct FakeClipboard(Option<String>);
+    struct FakeClipboard(Option<String>, Vec<&'static str>);
 
     impl PasteClipboard for FakeClipboard {
         fn snapshot(&mut self) -> Snapshot {
@@ -554,12 +556,14 @@ mod tests {
             self.0.clone()
         }
 
-        fn write_text(&mut self, text: &str) -> Result<(), arboard::Error> {
+        fn write_transient_text(&mut self, text: &str) -> Result<(), arboard::Error> {
+            self.1.push("transient");
             self.0 = Some(text.into());
             Ok(())
         }
 
         fn restore(&mut self, saved: Snapshot) -> Result<(), arboard::Error> {
+            self.1.push("normal restore");
             self.0 = match saved {
                 Snapshot::Text(text) => Some(text),
                 Snapshot::Unreadable => None,
@@ -569,8 +573,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn staging_is_transient_and_restore_uses_the_normal_path() {
+        let mut clipboard = FakeClipboard(Some("previous".into()), vec![]);
+        let outcome = paste_with_clipboard(
+            &mut clipboard,
+            "dictation",
+            &InsertionControl::default(),
+            || (),
+            || Ok(()),
+            || (),
+        );
+        assert_eq!(outcome, InsertOutcome::Inserted);
+        assert_eq!(clipboard.1, ["transient", "normal restore"]);
+        assert_eq!(clipboard.0.as_deref(), Some("previous"));
+    }
+
     fn assert_dispatch(gate: Preflight, expected: InsertOutcome) {
-        let mut clipboard = FakeClipboard(Some("previous".into()));
+        let mut clipboard = FakeClipboard(Some("previous".into()), vec![]);
         let control = InsertionControl::default();
         let outcome = paste_with_clipboard(
             &mut clipboard,
@@ -591,6 +611,14 @@ mod tests {
             } else {
                 "dictation"
             })
+        );
+        assert_eq!(
+            clipboard.1,
+            if expected == InsertOutcome::Inserted {
+                vec!["transient", "normal restore"]
+            } else {
+                vec!["transient"]
+            }
         );
         assert!(control.undo_target().is_none());
     }
@@ -800,7 +828,7 @@ mod tests {
     #[test]
     fn escape_after_staging_restores_the_previous_clipboard() {
         for previous in [Some("previous".into()), None] {
-            let mut clipboard = FakeClipboard(previous.clone());
+            let mut clipboard = FakeClipboard(previous.clone(), vec![]);
             let control = InsertionControl::default();
             let outcome = paste_with_clipboard(
                 &mut clipboard,
@@ -812,12 +840,13 @@ mod tests {
             );
             assert_eq!(outcome, InsertOutcome::Cancelled);
             assert_eq!(clipboard.0, previous);
+            assert_eq!(clipboard.1, ["transient", "normal restore"]);
         }
     }
 
     #[test]
     fn escape_after_paste_still_restores_the_clipboard() {
-        let mut clipboard = FakeClipboard(Some("previous".into()));
+        let mut clipboard = FakeClipboard(Some("previous".into()), vec![]);
         let control = InsertionControl::default();
         let outcome = paste_with_clipboard(
             &mut clipboard,
@@ -829,5 +858,6 @@ mod tests {
         );
         assert_eq!(outcome, InsertOutcome::Inserted);
         assert_eq!(clipboard.0.as_deref(), Some("previous"));
+        assert_eq!(clipboard.1, ["transient", "normal restore"]);
     }
 }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::insert::{CopyReason, Preflight};
 
+pub(crate) mod clipboard;
 pub mod identity;
 #[cfg(target_os = "macos")]
 mod macos;
