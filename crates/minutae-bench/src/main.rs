@@ -60,6 +60,9 @@ struct AsrArgs {
     /// Use the CPU only (no Metal / Vulkan / CUDA).
     #[arg(long)]
     no_gpu: bool,
+    /// Disable the dictation gate to use the meeting transcription path.
+    #[arg(long)]
+    no_speech_gate: bool,
     /// Only the first N clips.
     #[arg(long)]
     limit: Option<usize>,
@@ -200,6 +203,7 @@ fn run_asr(a: AsrArgs) -> Result<()> {
             beam_size: a.beam,
             threads: a.threads,
             gpu,
+            speech_gate: !a.no_speech_gate,
             shape: "tidy".into(),
         },
         load_ms: Some(load_ms),

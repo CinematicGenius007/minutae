@@ -13,6 +13,7 @@ mod audio;
 pub mod captions;
 mod fake;
 mod models;
+mod speech_gate;
 mod whisper;
 
 use std::path::Path;
@@ -97,6 +98,8 @@ pub struct TranscribeOptions {
     /// times faster for clips of a few seconds, slightly less accurate. For live captions;
     /// leave off for full transcripts.
     pub short_clip: bool,
+    /// Skip decoding when the input has no speech-like frames. For dictation and live captions.
+    pub speech_gate: bool,
 }
 
 impl std::fmt::Debug for TranscribeOptions {
@@ -108,6 +111,7 @@ impl std::fmt::Debug for TranscribeOptions {
             .field("beam_size", &self.beam_size)
             .field("cancellable", &self.cancel.is_some())
             .field("short_clip", &self.short_clip)
+            .field("speech_gate", &self.speech_gate)
             .finish()
     }
 }
