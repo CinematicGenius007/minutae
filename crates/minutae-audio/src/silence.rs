@@ -1,4 +1,4 @@
-//! Digital transport failure detection, independent of devices and wall-clock sleeps.
+//! Digital silence detection, independent of devices and wall-clock sleeps.
 
 /// Below this amplitude the transport is effectively delivering exact zeros.
 pub const DIGITAL_ZERO: f32 = 1e-7;
@@ -70,12 +70,13 @@ impl SilenceDetector {
 
 /// Recovery policy: at most one reopen per recording, including later dropouts.
 /// Times are samples on the recording timeline; callers can tick without new input.
+/// A failed attempt leaves the gap open for later audio to close; only reopening,
+/// rather than gap detection, is limited to once per recording.
 #[derive(Default)]
 pub(crate) struct Recovery {
     pub gap: Option<(u64, Option<u64>)>,
     attempted: bool,
     deadline: Option<u64>,
-    failed: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,34 +88,29 @@ pub(crate) enum Action {
 
 impl Recovery {
     pub fn observe(&mut self, now: u64, detected: Option<u64>, real_audio: bool) -> Option<Action> {
-        if self.failed {
-            return None;
-        }
         if let Some(since) = detected
             && self.gap.is_none_or(|(_, end)| end.is_some())
         {
             self.gap = Some((since, None));
             if self.attempted {
-                self.failed = true;
                 return Some(Action::Failed);
             }
             self.attempted = true;
             self.deadline = Some(now + u64::from(crate::SAMPLE_RATE) * RECOVERY_TIMEOUT_MS / 1000);
             return Some(Action::Reopen);
         }
-        if let Some(deadline) = self.deadline {
-            if real_audio {
-                if let Some((_, end)) = &mut self.gap {
-                    *end = Some(now);
-                }
-                self.deadline = None;
-                return Some(Action::Recovered);
+        if self.gap.is_some_and(|(_, end)| end.is_none()) && real_audio {
+            if let Some((_, end)) = &mut self.gap {
+                *end = Some(now);
             }
-            if now >= deadline {
-                self.deadline = None;
-                self.failed = true;
-                return Some(Action::Failed);
-            }
+            self.deadline = None;
+            return Some(Action::Recovered);
+        }
+        if let Some(deadline) = self.deadline
+            && now >= deadline
+        {
+            self.deadline = None;
+            return Some(Action::Failed);
         }
         None
     }
