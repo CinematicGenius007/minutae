@@ -242,6 +242,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         return Err(cancelled());
     }
     segments.sort_by_key(|s| (s.start_ms, s.track == Track::System));
+    let fired = replace_heard_phrases(&store, &mut segments).await;
     let transcript = Transcript {
         meeting_id: id,
         language: opts.language.clone(),
@@ -269,6 +270,13 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         })
         .await
         .map_err(store_failure)?;
+    if !fired.is_empty()
+        && let Err(error) = store
+            .call(move |s| fired.iter().try_for_each(|id| s.record_hit(*id)))
+            .await
+    {
+        tracing::warn!(%error, "could not record replacement hits");
+    }
     tracing::info!(name: "meeting.transcript_done", stage = "meeting.transcript_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = stopped_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Transcribing, 1.0, None);
     ctx.enqueue(minutae_jobs::NewJob::new(
@@ -279,6 +287,35 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
     .await
     .map_err(|e| internal(&e.to_string()))?;
     Ok(())
+}
+
+/// DIC-21: the user's global replacements, applied to each segment after ASR and
+/// before the transcript is stored (the dictation equivalent runs before the shape;
+/// meetings have no shape step). App-scoped entries belong to dictation only.
+/// Best effort: if the lexicon can't be read, the text stays as heard.
+/// Returns the entries that fired.
+async fn replace_heard_phrases(store: &Store, segments: &mut [Segment]) -> Vec<uuid::Uuid> {
+    let rules = match store.call(|s| s.active_replacements(None)).await {
+        Ok(entries) => crate::dictation::replacement_rules(entries),
+        Err(error) => {
+            tracing::warn!(%error, "could not load replacements");
+            return Vec::new();
+        }
+    };
+    let mut fired = Vec::new();
+    if rules.is_empty() {
+        return fired;
+    }
+    for segment in segments {
+        let out = minutae_dictation::apply_replacements(&segment.text, &rules);
+        segment.text = out.text;
+        for id in out.fired {
+            if !fired.contains(&id) {
+                fired.push(id);
+            }
+        }
+    }
+    fired
 }
 
 /// Runs echo cancellation on `mic` (unless the setting is off), records the report on
@@ -1033,6 +1070,21 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn full_pipeline_produces_speakers_summary_and_markdown() {
         let (store, runner, host, id, dir) = setup(Ok(SUMMARY_JSON.into()), false).await;
+        let replacement = |heard: &str, phrase: &str, app_scope: Option<&str>| {
+            store
+                .upsert_lexicon_entry(&minutae_store::LexiconInput {
+                    phrase: phrase.into(),
+                    kind: minutae_store::LexiconKind::Replacement,
+                    heard: Some(heard.into()),
+                    source: minutae_store::LexiconSource::User,
+                    state: minutae_store::LexiconState::Active,
+                    evidence_count: 0,
+                    app_scope: app_scope.map(str::to_owned),
+                })
+                .unwrap()
+        };
+        let global = replacement("ship in", "launch in", None);
+        let scoped = replacement("hello", "Hi", Some("notepad.exe"));
         runner
             .enqueue(JobKind::Transcribe, json!({}), Some(id))
             .await
@@ -1058,6 +1110,19 @@ mod tests {
             "mic duplicates of system speech are dropped"
         );
         assert!(t.segments.iter().all(|s| s.speaker_id.is_some()));
+        // Global replacements apply to meeting transcripts; app-scoped ones don't.
+        let texts: Vec<&str> = t.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["Hello there.", "Let's launch in May."]);
+        let hits = |entry_id| {
+            store
+                .list_lexicon(&Default::default())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.id == entry_id)
+                .unwrap()
+                .hits
+        };
+        assert_eq!((hits(global.id), hits(scoped.id)), (1, 0));
 
         let summary = store.get_summary(id).unwrap().unwrap();
         assert_eq!(summary.takeaway, "Launch moves to May.");

@@ -10,9 +10,11 @@ use std::{
 
 use async_trait::async_trait;
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use crate::{
     insert::{CopyReason, InsertOutcome, Inserter, InsertionControl, UndoTarget},
+    replacements::Replacement,
     source::{AudioSource, SpeechToText, SpellingSource},
 };
 
@@ -20,6 +22,12 @@ use crate::{
 pub struct FakeSpellings {
     pub words: Mutex<Vec<String>>,
     pub requested_scopes: Mutex<Vec<Option<String>>>,
+    pub replacements: Mutex<Vec<Replacement>>,
+    pub replacement_scopes: Mutex<Vec<Option<String>>>,
+    /// Every id passed to `record_replacement_hits`, in call order.
+    pub hits: Mutex<Vec<Uuid>>,
+    /// Makes `record_replacement_hits` fail (after recording the ids).
+    pub fail_hits: AtomicBool,
 }
 
 #[async_trait]
@@ -30,6 +38,23 @@ impl SpellingSource for FakeSpellings {
             .unwrap()
             .push(app_scope.map(str::to_owned));
         Ok(self.words.lock().unwrap().clone())
+    }
+
+    async fn active_replacements(
+        &self,
+        app_scope: Option<&str>,
+    ) -> anyhow::Result<Vec<Replacement>> {
+        self.replacement_scopes
+            .lock()
+            .unwrap()
+            .push(app_scope.map(str::to_owned));
+        Ok(self.replacements.lock().unwrap().clone())
+    }
+
+    async fn record_replacement_hits(&self, ids: &[Uuid]) -> anyhow::Result<()> {
+        self.hits.lock().unwrap().extend_from_slice(ids);
+        anyhow::ensure!(!self.fail_hits.load(Ordering::Relaxed), "store is locked");
+        Ok(())
     }
 }
 

@@ -5,6 +5,9 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use async_trait::async_trait;
 use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::replacements::Replacement;
 
 /// Sample rate the controller expects from [`AudioSource::stop`].
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -30,10 +33,21 @@ pub trait AudioSource: Send + Sync {
     fn levels(&self) -> watch::Receiver<f32>;
 }
 
-/// Active spellings used by both the speech decoder and text cleanup.
+/// The user's lexicon: active spellings (used by both the speech decoder and
+/// text cleanup) and active replacements (applied after ASR, before the shape).
 #[async_trait]
 pub trait SpellingSource: Send + Sync {
     async fn active_spellings(&self, app_scope: Option<&str>) -> anyhow::Result<Vec<String>>;
+
+    /// Global replacements plus those scoped to `app_scope`.
+    async fn active_replacements(
+        &self,
+        app_scope: Option<&str>,
+    ) -> anyhow::Result<Vec<Replacement>>;
+
+    /// Counts one use of each replacement that fired in a finished dictation.
+    /// Best effort: the controller only logs a failure.
+    async fn record_replacement_hits(&self, ids: &[Uuid]) -> anyhow::Result<()>;
 }
 
 /// Speech-to-text for a short clip. Heavy work should run off the async
