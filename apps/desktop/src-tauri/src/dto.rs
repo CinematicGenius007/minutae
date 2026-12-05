@@ -9,6 +9,41 @@ use minutae_core::{
 use serde::{Deserialize, Serialize};
 
 pub use minutae_core::{AppSettings, Moment};
+pub use minutae_store::{LexiconFilters, LexiconInput, LexiconState};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LexiconEntry {
+    pub id: uuid::Uuid,
+    pub phrase: String,
+    pub kind: minutae_store::LexiconKind,
+    pub heard: Option<String>,
+    pub source: minutae_store::LexiconSource,
+    pub state: LexiconState,
+    pub evidence_count: u32,
+    pub hits: u32,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+    pub app_scope: Option<String>,
+}
+
+impl From<minutae_store::LexiconEntry> for LexiconEntry {
+    fn from(entry: minutae_store::LexiconEntry) -> Self {
+        Self {
+            id: entry.id,
+            phrase: entry.phrase,
+            kind: entry.kind,
+            heard: entry.heard,
+            source: entry.source,
+            state: entry.state,
+            evidence_count: entry.evidence_count,
+            hits: entry.hits,
+            last_used_at: entry.last_used_at.map(|at| at.to_rfc3339()),
+            created_at: entry.created_at.to_rfc3339(),
+            app_scope: entry.app_scope,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -838,6 +873,42 @@ mod tests {
         assert_eq!(got, want, "keys of {}", std::any::type_name::<T>());
     }
 
+    #[test]
+    fn lexicon_wire_shape() {
+        let input: LexiconInput = serde_json::from_value(serde_json::json!({
+            "phrase": "SwiftUI",
+            "kind": "spelling",
+            "heard": null,
+            "source": "user",
+            "state": "active",
+            "appScope": null
+        }))
+        .unwrap();
+        let store = minutae_store::Store::open_in_memory().unwrap();
+        let entry = LexiconEntry::from(store.upsert_lexicon_entry(&input).unwrap());
+        assert_keys(
+            &entry,
+            &[
+                "id",
+                "phrase",
+                "kind",
+                "heard",
+                "source",
+                "state",
+                "evidenceCount",
+                "hits",
+                "lastUsedAt",
+                "createdAt",
+                "appScope",
+            ],
+        );
+        let json = serde_json::to_value(entry).unwrap();
+        assert!(json["heard"].is_null());
+        assert!(json["appScope"].is_null());
+        assert!(json["lastUsedAt"].is_null());
+        assert_eq!(json["evidenceCount"], 0);
+    }
+
     fn failure() -> Failure {
         Failure {
             kind: FailureKind::NoProviderReady,
@@ -1264,7 +1335,6 @@ mod tests {
                 "keepDictationAudio",
                 "dictationRetentionDays",
                 "dictationModelIdleUnloadMinutes",
-                "vocabulary",
                 "deleteAudioAfterDays",
                 "recordingsPath",
             ],

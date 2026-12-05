@@ -12,8 +12,8 @@ use minutae_audio::{CaptureConfig, Recorder, RecordingHandle};
 use minutae_core::{AppSettings, WhisperModel, dictation::ShapePreset};
 use minutae_dictation::{
     AudioSource, DictationConfig, DictationController, DictationDeps, DictationEvent,
-    FinishedDictation, HudFixAction, HudState, QUICK_PRESETS, SpeechToText, SystemInserter,
-    platform::identity::SystemAppIdentityLookup,
+    FinishedDictation, HudFixAction, HudState, QUICK_PRESETS, SpeechToText, SpellingSource,
+    SystemInserter, platform::identity::SystemAppIdentityLookup,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -279,6 +279,19 @@ impl crate::model_warmth::ModelLifecycle for DictationModelLifecycle {
     }
 }
 
+struct StoreSpellings(minutae_store::Store);
+
+#[async_trait]
+impl SpellingSource for StoreSpellings {
+    async fn active_spellings(&self, app_scope: Option<&str>) -> anyhow::Result<Vec<String>> {
+        let scope = app_scope.map(str::to_owned);
+        Ok(self
+            .0
+            .call(move |store| store.active_spellings(scope.as_deref()))
+            .await?)
+    }
+}
+
 pub fn init(app: &AppHandle, rt: tokio::runtime::Handle) {
     let st = app.state::<AppState>();
     let warmer = crate::model_warmth::ModelWarmer::start(
@@ -297,6 +310,7 @@ pub fn init(app: &AppHandle, rt: tokio::runtime::Handle) {
             warmer,
         }),
         inserter: Arc::new(SystemInserter::default()),
+        spellings: Arc::new(StoreSpellings(st.store.clone())),
         apps: Arc::new(SystemAppIdentityLookup),
     };
     let (controller, mut rx) =

@@ -320,6 +320,61 @@ const V7: &str = r#"
 ALTER TABLE meetings ADD COLUMN exported_checklist TEXT;
 "#;
 
+/// The settings row used to carry the global spelling list. Copy it once,
+/// in the transaction that creates the lexicon, so deleted words stay deleted.
+const V8: &str = r#"
+CREATE TABLE lexicon (
+    id              TEXT PRIMARY KEY NOT NULL,
+    phrase          TEXT NOT NULL CHECK (length(trim(phrase)) > 0),
+    kind            TEXT NOT NULL CHECK (kind IN ('spelling', 'replacement')),
+    heard           TEXT,
+    source          TEXT NOT NULL CHECK (source IN ('user', 'learned', 'people')),
+    state           TEXT NOT NULL CHECK (state IN ('pending', 'active', 'muted')),
+    evidence_count  INTEGER NOT NULL DEFAULT 0 CHECK (evidence_count >= 0),
+    hits            INTEGER NOT NULL DEFAULT 0 CHECK (hits >= 0),
+    last_used_at    INTEGER,
+    created_at      INTEGER NOT NULL,
+    app_scope       TEXT CHECK (length(app_scope) > 0),
+    CHECK ((kind = 'spelling' AND heard IS NULL) OR
+           (kind = 'replacement' AND heard IS NOT NULL AND length(trim(heard)) > 0))
+);
+CREATE UNIQUE INDEX lexicon_identity
+    ON lexicon(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''));
+"#;
+
+fn migrate_vocabulary(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let words = {
+        let mut stmt = tx.prepare(
+            "SELECT word.value
+             FROM settings, json_each(CASE WHEN json_valid(settings.json)
+                 THEN CASE WHEN json_type(settings.json, '$.vocabulary') = 'array'
+                     THEN json_extract(settings.json, '$.vocabulary') END
+                 END) AS word
+             WHERE settings.id = 1 AND word.type = 'text'
+             ORDER BY word.key",
+        )?;
+        stmt.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut insert = tx.prepare(
+        "INSERT INTO lexicon (id, phrase, kind, source, state, created_at)
+         VALUES (?1, ?2, 'spelling', 'user', 'active', ?3)
+         ON CONFLICT DO NOTHING",
+    )?;
+    let now = crate::now_ms();
+    for phrase in &words {
+        let phrase = phrase.trim();
+        if !phrase.is_empty() {
+            insert.execute(rusqlite::params![
+                uuid::Uuid::new_v4().to_string(),
+                phrase,
+                now
+            ])?;
+        }
+    }
+    Ok(())
+}
+
 /// One schema step: SQL, then an optional Rust data step in the same transaction.
 struct Migration {
     sql: &'static str,
@@ -354,6 +409,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: V7,
         data: None,
+    },
+    Migration {
+        sql: V8,
+        data: Some(migrate_vocabulary),
     },
 ];
 

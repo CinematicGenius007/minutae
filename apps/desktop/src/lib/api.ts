@@ -9,7 +9,7 @@ import type {
   AppMatcher, DictationApp, DictationAppRule, DictationShapeOptions, ShapeEdits, ShapePreset,
   Meeting, LegacyScan, ImportProgress, ImportFinished, UpdateStatus,
   ActionChangeResult, SavedActionItem, ActionItemInput, MeetingContents, MeetingDeletion, MeetingPart, MeetingWaveform,
-  RecordingDiscard, RecordingDiscardInfo, WaveformRange,
+  RecordingDiscard, RecordingDiscardInfo, WaveformRange, LexiconEntry, LexiconFilters, LexiconInput, LexiconState,
 } from "./types";
 import { mockInvoke, mockListen } from "./mock";
 
@@ -104,6 +104,10 @@ export const api = {
 
   // dictation
   /** HUD visibility and pointer interaction are separate capabilities. */
+  listLexicon: (filters: LexiconFilters = {}) => call<LexiconEntry[]>("list_lexicon", { filters }),
+  upsertLexiconEntry: (entry: LexiconInput) => call<LexiconEntry>("upsert_lexicon_entry", { entry }),
+  setLexiconState: (id: Uuid, entryState: LexiconState) => call<LexiconEntry>("set_lexicon_state", { id, entryState }),
+  deleteLexiconEntry: (id: Uuid) => call<void>("delete_lexicon_entry", { id }),
   dictationShapeOptions: () => call<DictationShapeOptions>("dictation_shape_options"),
   listDictationAppRules: () => call<DictationAppRule[]>("list_dictation_app_rules"),
   saveDictationAppRule: (rule: DictationAppRule) => call<AppSettings>("save_dictation_app_rule", { rule }),

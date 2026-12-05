@@ -11,7 +11,7 @@ use minutae_core::HotkeyMode;
 use minutae_dictation::{
     DictationConfig, DictationController, DictationDeps, DictationState, InsertOutcome, KeySink,
     PortalError, ReleaseSupport, ShortcutId, ShortcutPortal, ShortcutRequest, ShortcutSignal,
-    fakes::{FakeAudio, FakeInserter, FakeSpeech},
+    fakes::{FakeAudio, FakeInserter, FakeSpeech, FakeSpellings},
     run_router,
     shortcuts::FakePortal,
 };
@@ -56,6 +56,7 @@ async fn rig() -> Rig {
         apps: Arc::new(minutae_dictation::platform::identity::FakeAppIdentityLookup(None)),
         audio: FakeAudio::one_second(),
         stt: FakeSpeech::new("hello there"),
+        spellings: Arc::new(FakeSpellings::default()),
         inserter: ins.clone(),
     };
     let (ctl, events) =

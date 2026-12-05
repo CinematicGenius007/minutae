@@ -816,7 +816,58 @@ pub async fn list_dictation_apps(state: State<'_, AppState>) -> R<Vec<dto::Dicta
 }
 
 #[tauri::command]
-pub fn preview_dictation_shape(
+pub async fn list_lexicon(
+    state: State<'_, AppState>,
+    filters: Option<dto::LexiconFilters>,
+) -> R<Vec<dto::LexiconEntry>> {
+    state
+        .store
+        .call(move |store| store.list_lexicon(&filters.unwrap_or_default()))
+        .await
+        .map(|rows| rows.into_iter().map(Into::into).collect())
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn upsert_lexicon_entry(
+    state: State<'_, AppState>,
+    entry: dto::LexiconInput,
+) -> R<dto::LexiconEntry> {
+    state
+        .store
+        .call(move |store| store.upsert_lexicon_entry(&entry))
+        .await
+        .map(Into::into)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_lexicon_state(
+    state: State<'_, AppState>,
+    id: String,
+    entry_state: dto::LexiconState,
+) -> R<dto::LexiconEntry> {
+    let id = uuid(&id)?;
+    state
+        .store
+        .call(move |store| store.set_lexicon_state(id, entry_state))
+        .await
+        .map(Into::into)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn delete_lexicon_entry(state: State<'_, AppState>, id: String) -> R<()> {
+    let id = uuid(&id)?;
+    state
+        .store
+        .call(move |store| store.delete_lexicon_entry(id))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn preview_dictation_shape(
     state: State<'_, AppState>,
     sample: String,
     preset: ShapePreset,
@@ -830,10 +881,15 @@ pub fn preview_dictation_shape(
         || settings.dictation_shape(preset),
         |edits| edits.apply(preset.shape()),
     );
+    let vocabulary = state
+        .store
+        .call(|store| store.active_spellings(None))
+        .await
+        .map_err(err)?;
     Ok(minutae_dictation::postprocess::process_with_shape(
         &sample,
         &shape,
-        &settings.vocabulary,
+        &vocabulary,
     ))
 }
 
@@ -1499,7 +1555,7 @@ pub async fn erase_all(app: AppHandle) -> R<()> {
                 Ok(c.execute_batch(
                     "DELETE FROM jobs; DELETE FROM dictations; DELETE FROM api_usage;
                  DELETE FROM speaker_profiles; DELETE FROM settings; DELETE FROM imports;
-                 DELETE FROM legacy_imports;",
+                 DELETE FROM legacy_imports; DELETE FROM lexicon;",
                 )?)
             })?;
             s.write(|c| Ok(c.execute_batch("VACUUM;")?))?;
@@ -1747,7 +1803,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.whisper_model, WhisperModel::Base);
-        assert_eq!(s.vocabulary, vec!["Tauri".to_string()]);
+        assert!(
+            serde_json::to_value(&s)
+                .unwrap()
+                .get("vocabulary")
+                .is_none()
+        );
         assert_eq!(s.prompt_delay_seconds, base.prompt_delay_seconds);
         assert!(merge_settings(&base, serde_json::json!({"whisperModel": "huge"})).is_err());
         assert!(merge_settings(&base, serde_json::json!([1])).is_err());

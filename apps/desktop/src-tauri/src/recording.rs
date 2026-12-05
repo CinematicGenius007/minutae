@@ -668,12 +668,16 @@ fn start_captions(
             return (None, Taps::default(), CaptionStatus::NoModel);
         }
     };
+    let vocabulary = st.store.active_spellings(None).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not load live caption spellings");
+        Vec::new()
+    });
     let opts = TranscribeOptions {
         language: settings.language.clone(),
         threads: Some(caption_threads()),
         ..Default::default()
     }
-    .with_vocabulary(&settings.vocabulary);
+    .with_vocabulary(&vocabulary);
     let emitter = app.clone();
     let id = meeting_id.to_string();
     let sink: CaptionSink = Arc::new(move |c: Caption| {

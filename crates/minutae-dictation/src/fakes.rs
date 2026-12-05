@@ -13,8 +13,25 @@ use tokio::sync::watch;
 
 use crate::{
     insert::{CopyReason, InsertOutcome, Inserter, InsertionControl, UndoTarget},
-    source::{AudioSource, SpeechToText},
+    source::{AudioSource, SpeechToText, SpellingSource},
 };
+
+#[derive(Default)]
+pub struct FakeSpellings {
+    pub words: Mutex<Vec<String>>,
+    pub requested_scopes: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl SpellingSource for FakeSpellings {
+    async fn active_spellings(&self, app_scope: Option<&str>) -> anyhow::Result<Vec<String>> {
+        self.requested_scopes
+            .lock()
+            .unwrap()
+            .push(app_scope.map(str::to_owned));
+        Ok(self.words.lock().unwrap().clone())
+    }
+}
 
 /// Returns `samples` from every `stop`. Push levels with [`FakeAudio::set_level`].
 pub struct FakeAudio {

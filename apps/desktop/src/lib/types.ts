@@ -199,6 +199,32 @@ export type Transport = "codexCli" | "grokCli" | "ollama" | "api";
 /** "auto": clean the mic track when the speakers can be heard in it (skipped with headphones). */
 export type EchoCancelMode = "auto" | "off";
 
+export type LexiconKind = "spelling" | "replacement";
+export type LexiconSource = "user" | "learned" | "people";
+export type LexiconState = "pending" | "active" | "muted";
+export interface LexiconFilters {
+  kind?: LexiconKind;
+  source?: LexiconSource;
+  state?: LexiconState;
+  appScope?: string | null;
+}
+export interface LexiconInput {
+  phrase: string;
+  kind: LexiconKind;
+  heard: string | null;
+  source: LexiconSource;
+  state: LexiconState;
+  evidenceCount?: number;
+  appScope: string | null;
+}
+export interface LexiconEntry extends LexiconInput {
+  id: Uuid;
+  evidenceCount: number;
+  hits: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
 export interface AppSettings {
   mcpEnabled: boolean; mcpIncludeDictations: boolean;
   appearance: Appearance; launchAtLogin: boolean; autoDetectMeetings: boolean; promptDelaySeconds: number;
@@ -213,7 +239,7 @@ export interface AppSettings {
   dictationDefaultShape: ShapePreset | null; dictationShapeEdits: Partial<Record<ShapePreset, ShapeEdits>>;
   dictationAppRules: DictationAppRule[]; dictationStartSound: boolean;
   dictationModelIdleUnloadMinutes: number;
-  dictationRetentionDays: number | null; vocabulary: string[]; deleteAudioAfterDays: number | null; recordingsPath: string | null;
+  dictationRetentionDays: number | null; deleteAudioAfterDays: number | null; recordingsPath: string | null;
 }
 
 export interface InputDevice { id: string; name: string; isDefault: boolean }

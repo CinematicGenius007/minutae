@@ -188,6 +188,10 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
     // instead of burning CPU/GPU on a result nobody will read.
     let cancel = Arc::new(AtomicBool::new(ctx.is_cancelled()));
     let _abort_whisper = SetOnDrop(cancel.clone());
+    let vocabulary = store
+        .call(|s| s.active_spellings(None))
+        .await
+        .map_err(store_failure)?;
     let opts = TranscribeOptions {
         language: settings
             .language
@@ -196,7 +200,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         cancel: Some(cancel.clone()),
         ..Default::default()
     }
-    .with_vocabulary(&settings.vocabulary);
+    .with_vocabulary(&vocabulary);
 
     let total: u64 = files.iter().map(|f| f.2).sum();
     let mut done = 0u64;
@@ -869,7 +873,6 @@ mod tests {
     impl Host for TestHost {
         fn settings(&self) -> AppSettings {
             AppSettings {
-                vocabulary: vec!["Minutae".into()],
                 echo_cancellation: *self.echo_mode.lock().unwrap(),
                 ..Default::default()
             }
@@ -933,6 +936,17 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_lexicon_entry(&minutae_store::LexiconInput {
+                phrase: "Minutae".into(),
+                kind: minutae_store::LexiconKind::Spelling,
+                heard: None,
+                source: minutae_store::LexiconSource::User,
+                state: minutae_store::LexiconState::Active,
+                evidence_count: 0,
+                app_scope: None,
+            })
+            .unwrap();
         let id = Uuid::new_v4();
         let started = Utc::now() - chrono::Duration::seconds(10);
         store
@@ -1060,7 +1074,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(host.ready.lock().unwrap().as_slice(), &[id]);
-        assert_eq!(host.transcriber.calls(), 2, "both tracks transcribed");
+        assert_eq!(
+            host.transcriber.prompts(),
+            vec![Some("Vocabulary: Minutae.".into()); 2]
+        );
         // Whisper usage row (free, on-device).
         let usage = store
             .usage_by_month(Utc::now() - chrono::Duration::days(1))
