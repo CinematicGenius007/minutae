@@ -12,8 +12,8 @@ use minutae_audio::{CaptureConfig, Recorder, RecordingHandle};
 use minutae_core::{AppSettings, WhisperModel, dictation::ShapePreset};
 use minutae_dictation::{
     AudioSource, DictationConfig, DictationController, DictationDeps, DictationEvent,
-    FinishedDictation, HudFixAction, HudState, QUICK_PRESETS, SpeechToText, SpellingSource,
-    SystemInserter, platform::identity::SystemAppIdentityLookup,
+    FinishedDictation, HudFixAction, HudState, QUICK_PRESETS, Replacement, SpeechToText,
+    SpellingSource, SystemInserter, platform::identity::SystemAppIdentityLookup,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -290,6 +290,41 @@ impl SpellingSource for StoreSpellings {
             .call(move |store| store.active_spellings(scope.as_deref()))
             .await?)
     }
+
+    async fn active_replacements(
+        &self,
+        app_scope: Option<&str>,
+    ) -> anyhow::Result<Vec<Replacement>> {
+        let scope = app_scope.map(str::to_owned);
+        let entries = self
+            .0
+            .call(move |store| store.active_replacements(scope.as_deref()))
+            .await?;
+        Ok(replacement_rules(entries))
+    }
+
+    async fn record_replacement_hits(&self, ids: &[uuid::Uuid]) -> anyhow::Result<()> {
+        let ids = ids.to_vec();
+        Ok(self
+            .0
+            .call(move |store| ids.iter().try_for_each(|id| store.record_hit(*id)))
+            .await?)
+    }
+}
+
+/// Lexicon replacement entries as the rules `apply_replacements` takes.
+pub(crate) fn replacement_rules(entries: Vec<minutae_store::LexiconEntry>) -> Vec<Replacement> {
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            Some(Replacement {
+                id: entry.id,
+                heard: entry.heard?,
+                phrase: entry.phrase,
+                app_scoped: entry.app_scope.is_some(),
+            })
+        })
+        .collect()
 }
 
 pub fn init(app: &AppHandle, rt: tokio::runtime::Handle) {

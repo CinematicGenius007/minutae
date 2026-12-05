@@ -8,6 +8,8 @@
 //!   portal (Wayland), with hold → toggle fallback when releases never arrive.
 //! - [`postprocess`]: pure text cleanup (fillers, repeats, spoken punctuation,
 //!   vocabulary, capitalisation).
+//! - [`replacements`]: user "heard → phrase" pairs, applied after ASR and
+//!   before the shape.
 //! - [`correction`]: learns lexicon candidates from the user's edits of
 //!   inserted text; [`common_words`] keeps ordinary English out of both.
 //! - [`Inserter`] / [`SystemInserter`]: clipboard + simulated paste per OS,
@@ -24,6 +26,7 @@ pub mod fakes;
 pub mod insert;
 pub mod platform;
 pub mod postprocess;
+pub mod replacements;
 pub mod shapes;
 pub mod shortcuts;
 pub mod source;
@@ -39,6 +42,7 @@ pub use platform::{
     InsertionSupport, SessionKind, accessibility_trusted, frontmost_app_name, insertion_support,
     prompt_accessibility, refresh_paste_keycode, session_kind,
 };
+pub use replacements::{Replaced, Replacement, apply_replacements};
 pub use shortcuts::{
     BoundShortcut, KeyAction, KeySink, PortalBinding, PortalError, ReleaseSupport, ShortcutId,
     ShortcutPortal, ShortcutRequest, ShortcutSignal, SignalTranslator, run_router, xdg_trigger,

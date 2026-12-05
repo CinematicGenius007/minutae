@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use minutae_core::HotkeyMode;
 use minutae_dictation::{
     CopyReason, DictationConfig, DictationController, DictationDeps, DictationEvent,
-    DictationState, HudFixAction, HudState, InsertOutcome,
+    DictationState, HudFixAction, HudState, InsertOutcome, Replacement,
     fakes::{FakeAudio, FakeInserter, FakeSpeech, FakeSpellings},
     platform::identity::{AppIdentity, AppIdentityLookup, FakeAppIdentityLookup},
     shapes::ShapePreset,
@@ -607,6 +607,104 @@ async fn active_spellings_feed_asr_and_fuzzy_cleanup() {
         r.stt.calls.lock().unwrap()[0],
         (16_000, vec!["SwiftUI".to_string()])
     );
+}
+
+fn finished(events: &[DictationEvent]) -> &minutae_dictation::FinishedDictation {
+    events
+        .iter()
+        .find_map(|e| match e {
+            DictationEvent::Finished(f) => Some(&**f),
+            _ => None,
+        })
+        .expect("a finished dictation")
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacements_run_after_asr_and_before_the_shape_then_count_hits() {
+    let mut r = rig_with_apps(
+        FakeSpeech::new("um yeah minutay ships em dash today"),
+        FakeInserter::new(InsertOutcome::Inserted),
+        DictationConfig::default(),
+        Arc::new(FakeAppIdentityLookup(Some(AppIdentity {
+            macos_bundle_id: Some("com.apple.Notes".into()),
+            ..Default::default()
+        }))),
+    );
+    let yes = Replacement::new("um yeah", "yes");
+    let name = Replacement::new("minutay", "Minutae");
+    let dash = Replacement::new("em dash", "—");
+    let unused = Replacement::new("posthog", "PostHog");
+    *r.spellings.replacements.lock().unwrap() =
+        vec![dash.clone(), unused, name.clone(), yes.clone()];
+    r.ctl.key_down();
+    sleep(ms(400)).await;
+    r.ctl.key_up();
+    let events = r.drain().await;
+    let done = finished(&events);
+    // "um yeah" still matched, so the tidy shape had not dropped the filler yet;
+    // "yes" is capitalised and the sentence closed, so the shape ran afterwards.
+    assert_eq!(done.dictation.text, "Yes Minutae ships — today.");
+    assert_eq!(
+        done.dictation.raw_text,
+        "um yeah minutay ships em dash today"
+    );
+    assert_eq!(r.ins.texts(), vec!["Yes Minutae ships — today."]);
+    assert_eq!(
+        *r.spellings.replacement_scopes.lock().unwrap(),
+        vec![Some("com.apple.Notes".into())]
+    );
+    assert_eq!(
+        *r.spellings.hits.lock().unwrap(),
+        vec![yes.id, name.id, dash.id]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failing_to_record_hits_never_fails_the_dictation() {
+    let mut r = rig("minutay works");
+    let name = Replacement::new("minutay", "Minutae");
+    r.spellings.replacements.lock().unwrap().push(name.clone());
+    r.spellings
+        .fail_hits
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    r.ctl.key_down();
+    sleep(ms(400)).await;
+    r.ctl.key_up();
+    let events = r.drain().await;
+    assert_eq!(finished(&events).dictation.text, "Minutae works.");
+    assert_eq!(*r.spellings.hits.lock().unwrap(), vec![name.id]);
+    assert_eq!(r.ctl.state(), DictationState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_hits_are_recorded_when_nothing_fired_or_nothing_was_delivered() {
+    let mut r = rig("nothing to replace");
+    r.spellings
+        .replacements
+        .lock()
+        .unwrap()
+        .push(Replacement::new("minutay", "Minutae"));
+    r.ctl.key_down();
+    sleep(ms(400)).await;
+    r.ctl.key_up();
+    r.drain().await;
+    assert!(r.spellings.hits.lock().unwrap().is_empty());
+
+    let mut r = rig_with(
+        FakeSpeech::new("minutay"),
+        InsertOutcome::Failed("no accessibility".into()),
+        DictationConfig::default(),
+    );
+    r.spellings
+        .replacements
+        .lock()
+        .unwrap()
+        .push(Replacement::new("minutay", "Minutae"));
+    r.ctl.key_down();
+    sleep(ms(400)).await;
+    r.ctl.key_up();
+    r.drain().await;
+    assert!(r.spellings.hits.lock().unwrap().is_empty());
 }
 
 #[test]

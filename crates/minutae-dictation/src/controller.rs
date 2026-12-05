@@ -38,7 +38,7 @@ use tokio::{
 use crate::{
     insert::{CopyReason, InsertOutcome, Inserter, InsertionControl, UndoTarget},
     platform::identity::{AppIdentityLookup, app_changed},
-    postprocess,
+    postprocess, replacements,
     shapes::resolve_shape,
     source::{AudioSource, SAMPLE_RATE, SpeechToText, SpellingSource},
 };
@@ -719,13 +719,18 @@ impl Shared {
                 .as_deref()
                 .or(app.windows_executable.as_deref())
         });
-        let vocabulary = match self.deps.spellings.active_spellings(scope).await {
-            Ok(words) => words,
-            Err(error) => {
-                tracing::warn!(%error, "could not load dictation spellings");
-                Vec::new()
-            }
-        };
+        let (vocabulary, replacements) = tokio::join!(
+            self.deps.spellings.active_spellings(scope),
+            self.deps.spellings.active_replacements(scope),
+        );
+        let vocabulary = vocabulary.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not load dictation spellings");
+            Vec::new()
+        });
+        let replacements = replacements.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not load dictation replacements");
+            Vec::new()
+        });
         if job.control.is_cancelled() {
             return;
         }
@@ -750,7 +755,9 @@ impl Shared {
             }
         };
         let postprocess_started = Instant::now();
-        let text = postprocess::process_with_shape(&raw, &job.shape, &vocabulary);
+        // DIC-21: the user's replacements run on the raw transcript, before the shape.
+        let replaced = replacements::apply_replacements(&raw, &replacements);
+        let text = postprocess::process_with_shape(&replaced.text, &job.shape, &vocabulary);
         tracing::info!(name: "dictation.postprocess_done", stage = "dictation.postprocess_done", session = job.session, model_warm = job.model_warm, duration_ms = postprocess_started.elapsed().as_millis() as u64, since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64);
         {
             let Some(mut inner) = self.current(job.session) else {
@@ -784,68 +791,84 @@ impl Shared {
         };
         tracing::info!(name: "dictation.insert_done", stage = "dictation.insert_done", session = job.session, model_warm = job.model_warm, duration_ms = insert_started.elapsed().as_millis() as u64, since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64, outcome = ?outcome);
         let words = postprocess::word_count(&text);
-        let mut inner = self.lock();
-        if inner.session != job.session {
-            return;
-        }
-        let control = self.active_insert().take();
-        if outcome == InsertOutcome::Cancelled || control.is_some_and(|c| c.is_cancelled()) {
-            self.cancelled(&mut inner);
-            return;
-        }
-        let id = uuid::Uuid::new_v4();
-        match &outcome {
-            InsertOutcome::Inserted => {
-                inner.phase = Phase::Idle;
-                inner.undo_target = job.control.undo_target().map(|process| (id, process));
-                self.emit(HudState::Inserted {
-                    words,
-                    undo_available: inner.undo_target.is_some(),
-                    result_id: inner.undo_target.map(|(id, _)| id),
+        // The lock guard lives only in this block, so no await happens while it is held.
+        let used = {
+            let mut inner = self.lock();
+            if inner.session != job.session {
+                return;
+            }
+            let control = self.active_insert().take();
+            if outcome == InsertOutcome::Cancelled || control.is_some_and(|c| c.is_cancelled()) {
+                self.cancelled(&mut inner);
+                return;
+            }
+            let id = uuid::Uuid::new_v4();
+            match &outcome {
+                InsertOutcome::Inserted => {
+                    inner.phase = Phase::Idle;
+                    inner.undo_target = job.control.undo_target().map(|process| (id, process));
+                    self.emit(HudState::Inserted {
+                        words,
+                        undo_available: inner.undo_target.is_some(),
+                        result_id: inner.undo_target.map(|(id, _)| id),
+                    });
+                }
+                InsertOutcome::Copied(reason) => {
+                    inner.phase = Phase::Idle;
+                    self.emit(HudState::Copied {
+                        words,
+                        reason: *reason,
+                    });
+                }
+                InsertOutcome::Failed(reason) => {
+                    self.fail(&mut inner, reason.clone(), HudFixAction::DictationSettings)
+                }
+                InsertOutcome::Cancelled => unreachable!(),
+            }
+
+            if let Some(message) = job.audio_notice {
+                // Preserve and insert the recognized prefix, then keep the loss warning
+                // visible through the existing persistent HUD error path.
+                inner.phase = Phase::Error;
+                self.emit(HudState::Error {
+                    message,
+                    fix_action: HudFixAction::MicrophoneSettings,
                 });
             }
-            InsertOutcome::Copied(reason) => {
-                inner.phase = Phase::Idle;
-                self.emit(HudState::Copied {
-                    words,
-                    reason: *reason,
-                });
-            }
-            InsertOutcome::Failed(reason) => {
-                self.fail(&mut inner, reason.clone(), HudFixAction::DictationSettings)
-            }
-            InsertOutcome::Cancelled => unreachable!(),
-        }
 
-        if let Some(message) = job.audio_notice {
-            // Preserve and insert the recognized prefix, then keep the loss warning
-            // visible through the existing persistent HUD error path.
-            inner.phase = Phase::Error;
-            self.emit(HudState::Error {
-                message,
-                fix_action: HudFixAction::MicrophoneSettings,
-            });
-        }
-
-        let dictation = Dictation {
-            id,
-            created_at: job.created_at,
-            text,
-            raw_text: raw,
-            target_app: job.app.as_ref().and_then(|app| app.display_name.clone()),
-            app_identity: job.app,
-            shape: Some(job.shape),
-            word_count: words,
-            duration_ms: job.duration_ms,
-            inserted: outcome == InsertOutcome::Inserted,
+            let dictation = Dictation {
+                id,
+                created_at: job.created_at,
+                text,
+                raw_text: raw,
+                target_app: job.app.as_ref().and_then(|app| app.display_name.clone()),
+                app_identity: job.app,
+                shape: Some(job.shape),
+                word_count: words,
+                duration_ms: job.duration_ms,
+                inserted: outcome == InsertOutcome::Inserted,
+            };
+            let used = matches!(outcome, InsertOutcome::Inserted | InsertOutcome::Copied(_));
+            let audio = job.keep_audio.then_some(job.samples);
+            let _ = self
+                .events
+                .send(DictationEvent::Finished(Box::new(FinishedDictation {
+                    dictation,
+                    outcome,
+                    audio,
+                })));
+            used
         };
-        let audio = job.keep_audio.then_some(job.samples);
-        let _ = self
-            .events
-            .send(DictationEvent::Finished(Box::new(FinishedDictation {
-                dictation,
-                outcome,
-                audio,
-            })));
+        // Usage counts are best effort: the text is already delivered.
+        if used
+            && !replaced.fired.is_empty()
+            && let Err(error) = self
+                .deps
+                .spellings
+                .record_replacement_hits(&replaced.fired)
+                .await
+        {
+            tracing::warn!(%error, "could not record replacement hits");
+        }
     }
 }
