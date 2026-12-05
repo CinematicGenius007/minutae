@@ -200,3 +200,27 @@ arXiv:2503.06924. Real words that contain those letters ("drum", "Umami")
 stay. The vocabulary is the only source of prompt text today; no prior
 transcript context goes into the prompt. Test:
 `tests::prompt_never_contains_fillers` in `crates/minutae-asr/src/lib.rs`.
+
+### 2026-12-05 — Parakeet TDT 0.6B v3 spike (ASR-30)
+
+Full write-up: [`docs/spikes/parakeet.md`](spikes/parakeet.md). The spike used
+`ccbdb92` + `crates/minutae-bench/examples/parakeet_spike.rs` on an Apple M5
+with 24 GB. Parakeet ran as int8 on the CPU through sherpa-onnx. Whisper ran
+with `--language en --no-speech-gate` on Metal.
+
+| Set | Whisper base | Whisper small | Parakeet v3 |
+|---|---:|---:|---:|
+| LibriSpeech test-clean, 150 clips, WER raw | 5.67% | 3.99% | 2.92% |
+| EdAcc Indian English, 147 clips (3 speakers), WER raw | 22.70% | 16.72% | 16.45% |
+| Silent-clip insertions (8) | 8/8 | 6/8 | 0/8 |
+| RTF total, LibriSpeech | 0.028 | 0.076 (CPU only: 0.174) | 0.131 (CPU only) |
+| Peak RSS | 0.35 GB | 0.80 GB | 1.97 GB |
+
+Compared with small, Parakeet is −1.07 pts [−1.77, −0.43] on LibriSpeech and
+−0.28 pts [−2.70, +2.23] on EdAcc.
+
+Decision: **conditional go** for ASR-31 as an optional, opt-in engine, not
+the default. Input longer than about 400 s aborts the process inside
+onnxruntime, so the engine must only get chunks of 30 s or less. Hotword
+biasing works only with beam search, and only up to a hotword score of about
+5. At 6.5 and above the engine puts the names into silent clips.

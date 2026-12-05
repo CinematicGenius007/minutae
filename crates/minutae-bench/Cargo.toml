@@ -25,3 +25,5 @@ unicode-normalization = "0.1"
 [dev-dependencies]
 tempfile = "3"
 hound = "3.5"
+# ASR-30 spike (examples/parakeet_spike.rs) only. Same version and static link as minutae-diarize.
+sherpa-onnx = { version = "2.0.2", default-features = false, features = ["static"] }
