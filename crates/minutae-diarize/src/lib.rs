@@ -1,6 +1,7 @@
 //! minutae-diarize — "who spoke when" with sherpa-onnx (pyannote segmentation 3.0 +
 //! 3D-Speaker CAM++ embeddings), plus the pure [`merge`] that attributes transcript
-//! segments to speakers (docs/CROSS-PLATFORM.md, "Multi-speaker plan").
+//! segments to speakers (docs/CROSS-PLATFORM.md, "Multi-speaker plan"), and
+//! per-speaker [`voice_prints`] (docs/PLAN-LEARN.md, PPL-02).
 //!
 //! Diarization is blocking; call it from `spawn_blocking` / a worker thread.
 
@@ -8,6 +9,7 @@ mod audio;
 mod merge;
 mod models;
 mod sherpa;
+mod voiceprint;
 
 use std::path::Path;
 
@@ -22,6 +24,10 @@ pub use models::{
     SEGMENTATION_FILE, SEGMENTATION_URL,
 };
 pub use sherpa::SherpaDiarizer;
+pub use voiceprint::{
+    EMBED_SAMPLE_RATE, FakeEmbedder, MIN_SPEECH_MS, MIN_TURN_MS, SherpaEmbedder, SpeakerEmbedder,
+    SpeakerSpan, TrackAudio, VoicePrint, mic_audio_path, voice_prints,
+};
 
 /// One stretch of speech by one (anonymous) speaker. `speaker` ids are arbitrary
 /// per call; [`merge`] turns them into stable "Speaker N" labels.

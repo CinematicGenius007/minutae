@@ -43,7 +43,7 @@ crates/
   minutae-audio/           capture: mic + system audio per OS, chunked writer, level meter
   minutae-detect/          "another app is using the mic" per OS
   minutae-asr/             whisper.cpp (whisper-rs), model manager
-  minutae-diarize/         speaker diarization (sherpa-onnx), speaker profiles
+  minutae-diarize/         speaker diarization (sherpa-onnx), two-track merge, per-speaker voice prints (`voice_prints`, `SpeakerEmbedder`)
   minutae-aec/             offline echo cancellation of the mic track (system track as reference)
   minutae-llm/             router: codex-cli, grok-cli, ollama, API (port of MinutaeLLM)
   minutae-dictation/       hotkey state machine, post-processing, text insertion
@@ -124,6 +124,7 @@ This is the part that decides whether the design is "honestly implementable".
 4. **Names:**
    - The user renames "Speaker 2" to "Alice" once, in the transcript.
    - Optionally, a local voice profile (an embedding, never audio) suggests "Alice?" in later meetings.
+     `minutae_diarize::voice_prints` builds one per speaker from clean turns (PPL-02, docs/PLAN-LEARN.md).
    - Profiles are opt-in and deletable.
 5. **In-room meetings** (one laptop mic, many people): diarize the mic track the same way.
 
