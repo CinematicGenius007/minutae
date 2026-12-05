@@ -289,9 +289,6 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
     Ok(())
 }
 
-/// Runs echo cancellation on `mic` (unless the setting is off), records the report on
-/// the meeting and returns the cleaned file when it should be transcribed instead.
-/// Never fails the meeting: any problem means "transcribe the original mic track".
 /// DIC-21: the user's global replacements, applied to each segment after ASR and
 /// before the transcript is stored (the dictation equivalent runs before the shape;
 /// meetings have no shape step). App-scoped entries belong to dictation only.
@@ -321,6 +318,9 @@ async fn replace_heard_phrases(store: &Store, segments: &mut [Segment]) -> Vec<u
     fired
 }
 
+/// Runs echo cancellation on `mic` (unless the setting is off), records the report on
+/// the meeting and returns the cleaned file when it should be transcribed instead.
+/// Never fails the meeting: any problem means "transcribe the original mic track".
 async fn echo_cancel(
     host: &dyn Host,
     store: &Store,
