@@ -329,6 +329,57 @@ impl Store {
         })
     }
 
+    /// Keeps one spelling entry per person name (DIC-27): every name the user
+    /// gave a meeting speaker or a voice profile. A missing name is added as
+    /// `source = people, state = active`; a name no speaker or profile uses
+    /// any more loses its people entry. An entry the user already has for the
+    /// same word (typed, learned, or muted) is left alone, so this never
+    /// turns a word back on. Returns `(added, removed)`.
+    pub fn sync_people_names(&self) -> Result<(usize, usize)> {
+        self.transaction(|tx| {
+            let mut names: Vec<String> = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT display_name FROM speakers WHERE display_name IS NOT NULL
+                     UNION SELECT name FROM speaker_profiles",
+                )?;
+                for name in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    let name = name?;
+                    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if name.chars().count() >= 2 && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            let now = now_ms();
+            let mut added = 0;
+            for name in &names {
+                added += tx.execute(
+                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count,
+                         created_at, app_scope, last_seen_at, state_changed_at, muted_reason)
+                     VALUES (?1, ?2, 'spelling', NULL, 'people', 'active', 0, ?3, NULL, ?3, ?3, NULL)
+                     ON CONFLICT(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''))
+                     DO NOTHING",
+                    params![Uuid::new_v4().to_string(), name, now],
+                )?;
+            }
+            let stale: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, phrase FROM lexicon WHERE source = 'people' AND kind = 'spelling'",
+                )?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut removed = 0;
+            for (id, phrase) in stale {
+                if !names.contains(&phrase) {
+                    removed += tx.execute("DELETE FROM lexicon WHERE id = ?1", [id])?;
+                }
+            }
+            Ok((added, removed))
+        })
+    }
+
     /// Mutes active learned entries that have not been used, taught again or
     /// turned on for [`MUTE_UNUSED_AFTER_DAYS`] before `now`. Returns how many.
     pub fn mute_unused_learned(&self, now: DateTime<Utc>) -> Result<usize> {

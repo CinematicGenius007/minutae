@@ -410,6 +410,12 @@ test("vocabulary learned rows: keep, undo, restore and show all", async ({ page 
   await expect(page.getByText("Prakash Iyer")).toBeVisible();
   await page.getByRole("button", { name: "Show fewer" }).click();
   await expect(page.getByText("Prakash Iyer")).toHaveCount(0);
+
+  // A person's name is turned off, not removed: it would come back from People.
+  await showAll.click();
+  await expect(page.getByRole("button", { name: "Remove Prakash Iyer" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Turn off Prakash Iyer" }).click();
+  await expect(page.getByRole("button", { name: "Turn on Prakash Iyer" })).toBeVisible();
 });
 
 for (const theme of THEMES) {

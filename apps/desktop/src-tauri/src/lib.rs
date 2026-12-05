@@ -194,6 +194,17 @@ fn spawn_background(
         loop {
             daily.tick().await;
             let st = a.state::<AppState>();
+            // DIC-27: also catches names left by meetings removed elsewhere.
+            if let Err(e) = st
+                .store
+                .call(|s| {
+                    crate::commands::sync_people_names(s);
+                    Ok(())
+                })
+                .await
+            {
+                tracing::warn!(error = %e, "sync people names");
+            }
             match st
                 .store
                 .call(|s| s.mute_unused_learned(chrono::Utc::now()))

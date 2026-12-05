@@ -983,3 +983,83 @@ fn stale_waveform_cannot_repopulate_cache_after_audio_deletion() {
         .unwrap();
     assert!(s.waveform(m.id, "mic", "current", "10").unwrap().is_none());
 }
+
+#[test]
+fn people_names_become_spelling_entries_and_leave_with_their_speakers() {
+    let s = Store::open_in_memory().unwrap();
+    let m = meeting("Planning", Utc::now());
+    s.create_meeting(&m).unwrap();
+    let speaker = |label: &str| Speaker {
+        id: Uuid::new_v4(),
+        meeting_id: m.id,
+        label: label.into(),
+        display_name: None,
+        track: Track::System,
+    };
+    let (a, b, c) = (
+        speaker("Speaker 1"),
+        speaker("Speaker 2"),
+        speaker("Speaker 3"),
+    );
+    s.replace_transcript(
+        &Transcript {
+            meeting_id: m.id,
+            language: None,
+            model: "small".into(),
+            segments: vec![],
+        },
+        &[a.clone(), b.clone(), c.clone()],
+    )
+    .unwrap();
+    s.rename_speaker(a.id, Some("Prakash  Iyer")).unwrap();
+    s.rename_speaker(b.id, Some("Kube")).unwrap();
+    s.upsert_speaker_profile(Uuid::new_v4(), "Siobhan", &[0.0; 4])
+        .unwrap();
+    // The user already turned "Kube" off; a speaker name must not turn it back on.
+    s.upsert_lexicon_entry(&LexiconInput {
+        phrase: "Kube".into(),
+        kind: LexiconKind::Spelling,
+        heard: None,
+        source: LexiconSource::User,
+        state: LexiconState::Muted,
+        evidence_count: 0,
+        app_scope: None,
+    })
+    .unwrap();
+
+    assert_eq!(s.sync_people_names().unwrap(), (2, 0));
+    assert_eq!(s.sync_people_names().unwrap(), (0, 0), "idempotent");
+    let people = |s: &Store| {
+        let mut names: Vec<String> = s
+            .list_lexicon(&LexiconFilters {
+                source: Some(LexiconSource::People),
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .inspect(|e| {
+                assert_eq!(e.kind, LexiconKind::Spelling);
+                assert_eq!(e.state, LexiconState::Active);
+            })
+            .map(|e| e.phrase)
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(people(&s), ["Prakash Iyer", "Siobhan"]);
+    let kube = s.list_lexicon(&LexiconFilters::default()).unwrap();
+    let kube = kube.iter().find(|e| e.phrase == "Kube").unwrap();
+    assert_eq!(
+        (kube.source, kube.state),
+        (LexiconSource::User, LexiconState::Muted)
+    );
+
+    // Renaming moves the entry; clearing the name removes it.
+    s.rename_speaker(a.id, Some("Prakash Iyengar")).unwrap();
+    s.rename_speaker(c.id, Some("x")).unwrap();
+    assert_eq!(s.sync_people_names().unwrap(), (1, 1));
+    assert_eq!(people(&s), ["Prakash Iyengar", "Siobhan"]);
+    s.delete_meeting(m.id).unwrap();
+    assert_eq!(s.sync_people_names().unwrap(), (0, 1));
+    assert_eq!(people(&s), ["Siobhan"]);
+}

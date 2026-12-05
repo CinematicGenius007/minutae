@@ -564,6 +564,17 @@ pub async fn set_action_done(app: AppHandle, id: String, done: bool) -> R<dto::A
     crate::meeting_content::set_action_done(&app, &id, done).await
 }
 
+/// DIC-27: names given to speakers and voice profiles are spelling entries,
+/// so dictation and transcripts spell them right. Best effort: a failure is
+/// logged and never fails the rename.
+pub(crate) fn sync_people_names(store: &minutae_store::Store) {
+    match store.sync_people_names() {
+        Ok((0, 0)) => {}
+        Ok((added, removed)) => tracing::info!(added, removed, "synced people names"),
+        Err(error) => tracing::warn!(%error, "syncing people names failed"),
+    }
+}
+
 #[tauri::command]
 pub async fn rename_speaker(app: AppHandle, speaker_id: String, name: String) -> R<()> {
     let sid = uuid(&speaker_id)?;
@@ -571,7 +582,11 @@ pub async fn rename_speaker(app: AppHandle, speaker_id: String, name: String) ->
     // An empty name resets the speaker to its label ("Speaker 1").
     let name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
     st.store
-        .call(move |s| s.rename_speaker(sid, name.as_deref()))
+        .call(move |s| {
+            s.rename_speaker(sid, name.as_deref())?;
+            sync_people_names(s);
+            Ok(())
+        })
         .await
         .map_err(err)?;
     emit_meetings_changed(&app, None);

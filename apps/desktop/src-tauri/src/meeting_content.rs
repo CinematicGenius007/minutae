@@ -660,6 +660,7 @@ fn delete_parts(
     let meeting_removed = failures.is_empty() && after.parts.iter().all(|part| !part.present);
     if meeting_removed {
         store.delete_meeting(id).map_err(|e| e.to_string())?;
+        crate::commands::sync_people_names(store);
     }
     Ok(MeetingDeletion {
         deleted,
