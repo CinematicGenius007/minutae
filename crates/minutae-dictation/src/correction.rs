@@ -98,6 +98,76 @@ pub fn detect_corrections(original: &str, edited: &str) -> Vec<CorrectionCandida
     out
 }
 
+/// Learned phrases the user changed back in one edit (DIC-23).
+///
+/// `learned` holds the phrases of learned entries that could have written
+/// `original`. A phrase counts as changed back when a run of changed words
+/// in the original contains it and the edit puts other words in its place
+/// ("ship PostHog" → "ship post hog"). Deleting the words outright is not a
+/// revert, and neither is a rewrite of more than half the text. Matching
+/// ignores punctuation; a capitals-only change counts ("PostHog" →
+/// "Posthog"), because the entry exists to set those capitals.
+pub fn detect_reverts<'a>(original: &str, edited: &str, learned: &'a [String]) -> Vec<&'a str> {
+    let (before, after) = (words(original), words(edited));
+    if learned.is_empty()
+        || before.is_empty()
+        || after.is_empty()
+        || before.len() > MAX_TEXT_WORDS
+        || after.len() > MAX_TEXT_WORDS
+    {
+        return Vec::new();
+    }
+    let ops = align(&before, &after);
+    let matched = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Same | Op::Case))
+        .count();
+    if (before.len() - matched).max(after.len() - matched) * 2 > before.len() {
+        return Vec::new();
+    }
+    // Touching runs join, so a learned name split across a respelt word and
+    // a lowercased one ("GitHub Actions" → "git hub actions") is one run.
+    let mut merged: Vec<Group> = Vec::new();
+    for g in groups(&ops, &after) {
+        match merged.last_mut() {
+            Some(last) if last.before.1 == g.before.0 && last.after.1 == g.after.0 => {
+                last.before.1 = g.before.1;
+                last.after.1 = g.after.1;
+            }
+            _ => merged.push(g),
+        }
+    }
+    let runs: Vec<(Vec<&str>, Vec<&str>)> = merged
+        .into_iter()
+        .filter(|g| g.before.0 < g.before.1 && g.after.0 < g.after.1)
+        .map(|g| {
+            (
+                texts(&before[g.before.0..g.before.1]),
+                texts(&after[g.after.0..g.after.1]),
+            )
+        })
+        .collect();
+    let mut out: Vec<&str> = Vec::new();
+    for phrase in learned {
+        let wanted: Vec<String> = words(phrase).into_iter().map(|w| w.text).collect();
+        if wanted.is_empty() || out.contains(&phrase.as_str()) {
+            continue;
+        }
+        let exact = |ws: &[&str]| {
+            ws.windows(wanted.len())
+                .any(|window| window.iter().zip(&wanted).all(|(a, b)| *a == b.as_str()))
+        };
+        if runs.iter().any(|(was, now)| exact(was) && !exact(now)) {
+            out.push(phrase);
+        }
+    }
+    out
+}
+
+fn texts(words: &[Word]) -> Vec<&str> {
+    words.iter().map(|w| w.text.as_str()).collect()
+}
+
 struct Word {
     /// The word without surrounding punctuation or a possessive "'s".
     text: String,

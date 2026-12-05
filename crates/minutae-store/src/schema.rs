@@ -342,6 +342,19 @@ CREATE UNIQUE INDEX lexicon_identity
     ON lexicon(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''));
 "#;
 
+/// v9: learned-entry lifecycle (DIC-23). `last_seen_at` is the latest edit
+/// that taught the entry, `state_changed_at` restarts the 90-day unused
+/// clock, and `muted_reason` tells "muted after 90 days unused" from
+/// "dropped because you changed it back" from "turned off by you".
+const V9: &str = r#"
+ALTER TABLE lexicon ADD COLUMN last_seen_at INTEGER;
+ALTER TABLE lexicon ADD COLUMN state_changed_at INTEGER;
+ALTER TABLE lexicon ADD COLUMN muted_reason TEXT
+    CHECK (muted_reason IN ('unused', 'reverted', 'user'));
+UPDATE lexicon SET last_seen_at = created_at, state_changed_at = created_at;
+UPDATE lexicon SET muted_reason = 'user' WHERE state = 'muted';
+"#;
+
 fn migrate_vocabulary(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let words = {
         let mut stmt = tx.prepare(
@@ -413,6 +426,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         sql: V8,
         data: Some(migrate_vocabulary),
+    },
+    Migration {
+        sql: V9,
+        data: None,
     },
 ];
 

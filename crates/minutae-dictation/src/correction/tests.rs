@@ -431,3 +431,66 @@ fn similarity_report() {
         println!("{value:.3} {learn:5} {heard} -> {wanted}");
     }
 }
+
+#[test]
+fn reverts_find_learned_fixes_the_user_changed_back() {
+    let learned: Vec<String> = ["PostHog", "Kube", "GitHub Actions", "Tauri"]
+        .map(String::from)
+        .to_vec();
+    let reverted = |original: &str, edited: &str| detect_reverts(original, edited, &learned);
+
+    // Changed back to the heard words, an ordinary word, or other capitals.
+    assert_eq!(
+        reverted(
+            "ship the PostHog funnel today",
+            "ship the post hog funnel today"
+        ),
+        ["PostHog"]
+    );
+    assert_eq!(
+        reverted(
+            "restart the Kube cluster now",
+            "restart the cube cluster now"
+        ),
+        ["Kube"]
+    );
+    assert_eq!(
+        reverted("PostHog is down again.", "Posthog is down again."),
+        ["PostHog"]
+    );
+    assert_eq!(
+        reverted(
+            "we moved CI to GitHub Actions last week",
+            "we moved CI to git hub actions last week"
+        ),
+        ["GitHub Actions"]
+    );
+    // Two in one edit, each once.
+    assert_eq!(
+        reverted(
+            "Tauri builds and PostHog events and PostHog again, then lunch and a long walk",
+            "tory builds and post hog events and PostHog again, then lunch and a long walk"
+        ),
+        ["PostHog", "Tauri"]
+    );
+
+    // Not a revert: kept, punctuation only, deleted, or a different edit nearby.
+    for (original, edited) in [
+        ("ship the PostHog funnel", "ship the PostHog funnel"),
+        ("ship the PostHog funnel", "ship the PostHog funnel!"),
+        ("ship the PostHog funnel today", "ship the funnel today"),
+        (
+            "ship the PostHog funnel today",
+            "ship the PostHog dashboard today",
+        ),
+        ("ask GitHub about it today", "ask GitLab about it today"),
+    ] {
+        assert!(
+            reverted(original, edited).is_empty(),
+            "{original} -> {edited}"
+        );
+    }
+    // A rewrite says nothing about the learned word.
+    assert!(reverted("PostHog is down", "everything is fine now").is_empty());
+    assert!(detect_reverts("PostHog is down", "post hog is down", &[]).is_empty());
+}
