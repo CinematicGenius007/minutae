@@ -9,7 +9,7 @@ use minutae_core::{
 use serde::{Deserialize, Serialize};
 
 pub use minutae_core::{AppSettings, Moment};
-pub use minutae_store::{LexiconFilters, LexiconInput, LexiconState};
+pub use minutae_store::{LexiconFilters, LexiconInput, LexiconState, MutedReason};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +25,9 @@ pub struct LexiconEntry {
     pub last_used_at: Option<String>,
     pub created_at: String,
     pub app_scope: Option<String>,
+    pub last_seen_at: Option<String>,
+    pub state_changed_at: Option<String>,
+    pub muted_reason: Option<MutedReason>,
 }
 
 impl From<minutae_store::LexiconEntry> for LexiconEntry {
@@ -41,6 +44,9 @@ impl From<minutae_store::LexiconEntry> for LexiconEntry {
             last_used_at: entry.last_used_at.map(|at| at.to_rfc3339()),
             created_at: entry.created_at.to_rfc3339(),
             app_scope: entry.app_scope,
+            last_seen_at: entry.last_seen_at.map(|at| at.to_rfc3339()),
+            state_changed_at: entry.state_changed_at.map(|at| at.to_rfc3339()),
+            muted_reason: entry.muted_reason,
         }
     }
 }
@@ -900,12 +906,16 @@ mod tests {
                 "lastUsedAt",
                 "createdAt",
                 "appScope",
+                "lastSeenAt",
+                "stateChangedAt",
+                "mutedReason",
             ],
         );
         let json = serde_json::to_value(entry).unwrap();
         assert!(json["heard"].is_null());
         assert!(json["appScope"].is_null());
         assert!(json["lastUsedAt"].is_null());
+        assert!(json["mutedReason"].is_null());
         assert_eq!(json["evidenceCount"], 0);
     }
 

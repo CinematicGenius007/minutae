@@ -178,11 +178,14 @@ let lexicon: LexiconEntry[] = lexiconMode === "empty" ? [] : [
   ...["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"].map((phrase, index): LexiconEntry => ({
     id: id(700 + index), phrase, kind: "spelling", heard: null, source: "user",
     state: "active", evidenceCount: 0, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 0), appScope: null,
+    lastSeenAt: iso(0, 10, 0), stateChangedAt: iso(0, 10, 0), mutedReason: null,
   })),
   { id: id(704), phrase: "PostHog", kind: "spelling", heard: null, source: "learned",
-    state: "pending", evidenceCount: 1, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 5), appScope: null },
+    state: "pending", evidenceCount: 1, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 5), appScope: null,
+    lastSeenAt: iso(0, 10, 5), stateChangedAt: iso(0, 10, 5), mutedReason: null },
   { id: id(705), phrase: "—", kind: "replacement", heard: "em dash", source: "user",
-    state: "active", evidenceCount: 0, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 10), appScope: "com.apple.notes" },
+    state: "active", evidenceCount: 0, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 10), appScope: "com.apple.notes",
+    lastSeenAt: iso(0, 10, 10), stateChangedAt: iso(0, 10, 10), mutedReason: null },
 ];
 const scopeKey = (scope: string) => scope.trim().replace(/\.exe$/i, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
@@ -912,9 +915,14 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       if (appScope === "") return fail("Enter an app identifier or omit the app scope.");
       const existing = lexicon.find((row) => row.kind === input.kind && row.phrase === phrase
         && row.heard === heard && row.appScope === appScope);
+      const now = new Date().toISOString();
+      const changed = !existing || existing.state !== input.state;
       const saved: LexiconEntry = {
         id: existing?.id ?? crypto.randomUUID(), hits: existing?.hits ?? 0,
-        createdAt: existing?.createdAt ?? new Date().toISOString(), lastUsedAt: existing?.lastUsedAt ?? null,
+        createdAt: existing?.createdAt ?? now, lastUsedAt: existing?.lastUsedAt ?? null,
+        lastSeenAt: existing?.lastSeenAt ?? now,
+        stateChangedAt: changed ? now : existing.stateChangedAt,
+        mutedReason: changed ? (input.state === "muted" ? "user" : null) : existing.mutedReason,
         ...input, phrase, heard, appScope, evidenceCount: input.evidenceCount ?? 0,
       };
       lexicon = existing ? lexicon.map((row) => row.id === existing.id ? saved : row) : [...lexicon, saved];
@@ -923,7 +931,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
     case "set_lexicon_state": {
       const row = lexicon.find(({ id }) => id === args.id);
       if (!row) return fail(`not found: ${args.id}`);
-      row.state = args.entryState as LexiconState;
+      const next = args.entryState as LexiconState;
+      if (row.state !== next) {
+        row.state = next;
+        row.stateChangedAt = new Date().toISOString();
+        row.mutedReason = next === "muted" ? "user" : null;
+      }
       return r(row);
     }
     case "delete_lexicon_entry":

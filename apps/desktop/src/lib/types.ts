@@ -202,6 +202,8 @@ export type EchoCancelMode = "auto" | "off";
 export type LexiconKind = "spelling" | "replacement";
 export type LexiconSource = "user" | "learned" | "people";
 export type LexiconState = "pending" | "active" | "muted";
+/** Why an entry is muted: unused for 90 days, changed back by the user, or turned off. */
+export type MutedReason = "unused" | "reverted" | "user";
 export interface LexiconFilters {
   kind?: LexiconKind;
   source?: LexiconSource;
@@ -223,6 +225,10 @@ export interface LexiconEntry extends LexiconInput {
   hits: number;
   lastUsedAt: string | null;
   createdAt: string;
+  /** The latest edit that taught a learned entry. */
+  lastSeenAt: string | null;
+  stateChangedAt: string | null;
+  mutedReason: MutedReason | null;
 }
 
 export interface AppSettings {

@@ -33,7 +33,8 @@ pub use dictations::DictationStats;
 pub use import::{ImportedMeeting, LegacyKind};
 pub use jobs::{JobKind, JobRecord, JobState, NewJob};
 pub use lexicon::{
-    LexiconEntry, LexiconFilters, LexiconInput, LexiconKind, LexiconSource, LexiconState,
+    LEARNED_CAP, LexiconEntry, LexiconFilters, LexiconInput, LexiconKind, LexiconSource,
+    LexiconState, MUTE_UNUSED_AFTER_DAYS, MutedReason, PROMOTE_AFTER,
 };
 pub use meetings::{
     DayGroup, MeetingDetail, MeetingListItem, Track as TrackFile, WeekStats, group_by_local_day,

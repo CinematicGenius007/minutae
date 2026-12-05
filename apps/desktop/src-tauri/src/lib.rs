@@ -185,6 +185,26 @@ fn spawn_background(
         }
     });
 
+    // DIC-23: learned words unused for 90 days go quiet. Checked at start and
+    // once a day; cheap (one UPDATE).
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut daily = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+        loop {
+            daily.tick().await;
+            let st = a.state::<AppState>();
+            match st
+                .store
+                .call(|s| s.mute_unused_learned(chrono::Utc::now()))
+                .await
+            {
+                Ok(0) => {}
+                Ok(muted) => tracing::info!(muted, "muted unused learned words"),
+                Err(e) => tracing::warn!(error = %e, "mute unused learned words"),
+            }
+        }
+    });
+
     // Job runner + events, then crash recovery, then the daily retention pass.
     let a = app.clone();
     tauri::async_runtime::spawn(async move {

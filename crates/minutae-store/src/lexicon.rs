@@ -1,10 +1,10 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use minutae_core::dictation::executable_stem;
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Result, Store, StoreError, enum_from, enum_str, from_ms, now_ms, parse_uuid};
+use crate::{Result, Store, StoreError, enum_from, enum_str, from_ms, ms, now_ms, parse_uuid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +28,28 @@ pub enum LexiconState {
     Active,
     Muted,
 }
+
+/// Why an entry is muted. Learned entries mute on their own; the reason
+/// tells the UI which words and action to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MutedReason {
+    /// Not used for [`MUTE_UNUSED_AFTER_DAYS`]. A new sighting turns it back on.
+    Unused,
+    /// The user changed the fix back. It stays off until they restore it.
+    Reverted,
+    /// The user turned it off.
+    User,
+}
+
+/// Sightings that turn a pending learned entry on. One accept also does.
+pub const PROMOTE_AFTER: u32 = 2;
+
+/// Active learned entries not used for this long are muted.
+pub const MUTE_UNUSED_AFTER_DAYS: i64 = 90;
+
+/// Most learned entries kept. Past this, the least useful ones are deleted.
+pub const LEARNED_CAP: u32 = 300;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,9 +87,14 @@ pub struct LexiconEntry {
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub app_scope: Option<String>,
+    /// The latest edit that taught this entry.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// When the state last changed; the 90-day unused clock starts here.
+    pub state_changed_at: Option<DateTime<Utc>>,
+    pub muted_reason: Option<MutedReason>,
 }
 
-const COLUMNS: &str = "id, phrase, kind, heard, source, state, evidence_count, hits, last_used_at, created_at, app_scope";
+const COLUMNS: &str = "id, phrase, kind, heard, source, state, evidence_count, hits, last_used_at, created_at, app_scope, last_seen_at, state_changed_at, muted_reason";
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<LexiconEntry> {
     Ok(LexiconEntry {
@@ -82,7 +109,38 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<LexiconEntry> {
         last_used_at: row.get::<_, Option<i64>>(8)?.map(from_ms),
         created_at: from_ms(row.get(9)?),
         app_scope: row.get(10)?,
+        last_seen_at: row.get::<_, Option<i64>>(11)?.map(from_ms),
+        state_changed_at: row.get::<_, Option<i64>>(12)?.map(from_ms),
+        muted_reason: row
+            .get::<_, Option<String>>(13)?
+            .map(|reason| enum_from(&reason))
+            .transpose()?,
     })
+}
+
+/// SQL for the reason that goes with a new state: muted by the user, or none.
+const REASON_FOR_STATE: &str = "CASE WHEN excluded.state = 'muted' THEN 'user' END";
+
+/// Deletes learned entries past [`LEARNED_CAP`], never `keep`. Goes first:
+/// muted (unused or by the user), then pending, then entries dropped because
+/// the user changed them back (they stop us relearning a fix the user
+/// rejected), then active. Inside each, the least recently useful.
+fn enforce_cap(c: &rusqlite::Connection, keep: &str) -> rusqlite::Result<usize> {
+    c.execute(
+        "DELETE FROM lexicon WHERE id IN (
+             SELECT id FROM lexicon
+             WHERE source = 'learned' AND id != ?1
+             ORDER BY CASE
+                     WHEN state = 'muted' AND muted_reason != 'reverted' THEN 0
+                     WHEN state = 'pending' THEN 1
+                     WHEN state = 'muted' THEN 2
+                     ELSE 3 END,
+                 max(coalesce(last_used_at, 0), coalesce(last_seen_at, 0),
+                     coalesce(state_changed_at, created_at)),
+                 rowid
+             LIMIT max(0, (SELECT count(*) FROM lexicon WHERE source = 'learned') - ?2))",
+        params![keep, LEARNED_CAP],
+    )
 }
 
 fn scope_key(scope: &str) -> String {
@@ -165,17 +223,29 @@ impl Store {
         self.write(|c| {
             Ok(c.query_row(
                 &format!(
-                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count, created_at, app_scope)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count,
+                         created_at, app_scope, last_seen_at, state_changed_at, muted_reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?8,
+                         CASE WHEN ?6 = 'muted' THEN 'user' END)
                      ON CONFLICT(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''))
                      DO UPDATE SET source = excluded.source, state = excluded.state,
-                         evidence_count = excluded.evidence_count
+                         evidence_count = excluded.evidence_count,
+                         state_changed_at = CASE WHEN lexicon.state = excluded.state
+                             THEN lexicon.state_changed_at ELSE excluded.state_changed_at END,
+                         muted_reason = CASE WHEN lexicon.state = excluded.state
+                             THEN lexicon.muted_reason ELSE {REASON_FOR_STATE} END
                      RETURNING {COLUMNS}"
                 ),
                 params![
-                    Uuid::new_v4().to_string(), phrase, enum_str(&input.kind), heard,
-                    enum_str(&input.source), enum_str(&input.state), input.evidence_count,
-                    now_ms(), scope,
+                    Uuid::new_v4().to_string(),
+                    phrase,
+                    enum_str(&input.kind),
+                    heard,
+                    enum_str(&input.source),
+                    enum_str(&input.state),
+                    input.evidence_count,
+                    now_ms(),
+                    scope,
                 ],
                 entry,
             )?)
@@ -183,10 +253,16 @@ impl Store {
     }
 
     /// Records one sighting of a correction learned from a user's edit
-    /// (DIC-22). A new entry starts as `source = learned, state = pending`
-    /// with one piece of evidence. A repeat adds one to `evidence_count` and
-    /// keeps the entry's source, state and usage, so a user's own entry or a
-    /// muted one is never turned back into a pending learned entry.
+    /// (DIC-22, DIC-23). A new entry starts as `source = learned, state =
+    /// pending` with one piece of evidence. A repeat adds one to
+    /// `evidence_count` and:
+    /// - turns a pending learned entry on at [`PROMOTE_AFTER`] sightings;
+    /// - turns a learned entry muted for being unused back on;
+    /// - leaves everything else alone, so a user's own entry, one the user
+    ///   turned off, or one dropped because the user changed it back is never
+    ///   turned on by learning.
+    ///
+    /// Past [`LEARNED_CAP`] learned entries, the least useful are deleted.
     pub fn record_learned_candidate(
         &self,
         kind: LexiconKind,
@@ -195,21 +271,75 @@ impl Store {
         app_scope: Option<&str>,
     ) -> Result<LexiconEntry> {
         let (phrase, heard, scope) = validate(kind, phrase, heard, app_scope)?;
-        self.write(|c| {
-            Ok(c.query_row(
+        self.transaction(|tx| {
+            let saved = tx.query_row(
                 &format!(
-                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count, created_at, app_scope)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)
+                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count,
+                         created_at, app_scope, last_seen_at, state_changed_at)
+                     VALUES (?1, ?2, ?3, ?4, 'learned', 'pending', 1, ?5, ?6, ?5, ?5)
                      ON CONFLICT(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''))
-                     DO UPDATE SET evidence_count = lexicon.evidence_count + 1
-                     RETURNING {COLUMNS}"
+                     DO UPDATE SET
+                         evidence_count = lexicon.evidence_count + 1,
+                         last_seen_at = excluded.last_seen_at,
+                         state = CASE WHEN {wakes} THEN 'active' ELSE lexicon.state END,
+                         state_changed_at = CASE WHEN {wakes}
+                             THEN excluded.last_seen_at ELSE lexicon.state_changed_at END,
+                         muted_reason = CASE WHEN {wakes} THEN NULL ELSE lexicon.muted_reason END
+                     RETURNING {COLUMNS}",
+                    wakes = format!(
+                        "(lexicon.source = 'learned' AND (
+                             (lexicon.state = 'pending' AND lexicon.evidence_count + 1 >= {PROMOTE_AFTER})
+                          OR (lexicon.state = 'muted' AND lexicon.muted_reason = 'unused')))"
+                    ),
                 ),
                 params![
-                    Uuid::new_v4().to_string(), phrase, enum_str(&kind), heard,
-                    enum_str(&LexiconSource::Learned), enum_str(&LexiconState::Pending),
-                    now_ms(), scope,
+                    Uuid::new_v4().to_string(), phrase, enum_str(&kind), heard, now_ms(), scope,
                 ],
                 entry,
+            )?;
+            enforce_cap(tx, &saved.id.to_string())?;
+            Ok(saved)
+        })
+    }
+
+    /// The user changed a learned fix back (DIC-23): every pending or active
+    /// learned entry that writes `phrase`, globally or for this app, is muted
+    /// as reverted. Returns the entries it dropped. User and people entries
+    /// are never touched.
+    pub fn drop_reverted_learned(
+        &self,
+        phrase: &str,
+        app_scope: Option<&str>,
+    ) -> Result<Vec<LexiconEntry>> {
+        let phrase = phrase.trim();
+        if phrase.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scope = app_scope.map(scope_key);
+        self.write(|c| {
+            let mut stmt = c.prepare_cached(&format!(
+                "UPDATE lexicon SET state = 'muted', muted_reason = 'reverted', state_changed_at = ?3
+                 WHERE source = 'learned' AND state IN ('pending', 'active') AND phrase = ?1
+                   AND (app_scope IS NULL OR app_scope = ?2)
+                 RETURNING {COLUMNS}"
+            ))?;
+            Ok(stmt
+                .query_map(params![phrase, scope, now_ms()], entry)?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Mutes active learned entries that have not been used, taught again or
+    /// turned on for [`MUTE_UNUSED_AFTER_DAYS`] before `now`. Returns how many.
+    pub fn mute_unused_learned(&self, now: DateTime<Utc>) -> Result<usize> {
+        let cutoff = ms(now - Duration::days(MUTE_UNUSED_AFTER_DAYS));
+        self.write(|c| {
+            Ok(c.execute(
+                "UPDATE lexicon SET state = 'muted', muted_reason = 'unused', state_changed_at = ?2
+                 WHERE source = 'learned' AND state = 'active'
+                   AND max(coalesce(last_used_at, 0), coalesce(last_seen_at, 0),
+                           coalesce(state_changed_at, created_at)) < ?1",
+                params![cutoff, ms(now)],
             )?)
         })
     }
@@ -217,8 +347,14 @@ impl Store {
     pub fn set_lexicon_state(&self, id: Uuid, state: LexiconState) -> Result<LexiconEntry> {
         self.write(|c| {
             c.query_row(
-                &format!("UPDATE lexicon SET state = ?2 WHERE id = ?1 RETURNING {COLUMNS}"),
-                params![id.to_string(), enum_str(&state)],
+                &format!(
+                    "UPDATE lexicon SET state = ?2,
+                         state_changed_at = CASE WHEN state = ?2 THEN state_changed_at ELSE ?3 END,
+                         muted_reason = CASE WHEN state = ?2 THEN muted_reason
+                             WHEN ?2 = 'muted' THEN 'user' END
+                     WHERE id = ?1 RETURNING {COLUMNS}"
+                ),
+                params![id.to_string(), enum_str(&state), now_ms()],
                 entry,
             )
             .map_err(|error| match error {
@@ -404,7 +540,9 @@ mod tests {
         assert_eq!(again.id, first.id);
         assert_eq!(again.created_at, first.created_at);
         assert_eq!(again.evidence_count, 2);
-        assert!(store.active_spellings(None).unwrap().is_empty());
+        // The second sighting turns it on (DIC-23).
+        assert_eq!(again.state, LexiconState::Active);
+        assert_eq!(store.active_spellings(None).unwrap(), ["PostHog"]);
 
         // Replacements are keyed by heard form and app scope too.
         let replacement = store
@@ -469,6 +607,210 @@ mod tests {
             store.record_learned_candidate(LexiconKind::Spelling, "  ", None, None),
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn learned_entries_promote_after_two_sightings_or_one_accept() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+        assert_eq!(first.state, LexiconState::Pending);
+        assert_eq!(first.last_seen_at, first.state_changed_at);
+        assert!(first.muted_reason.is_none());
+
+        let second = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+        assert_eq!(second.state, LexiconState::Active);
+        assert_eq!(second.evidence_count, PROMOTE_AFTER);
+        assert_eq!(store.active_spellings(None).unwrap(), ["PostHog"]);
+        let third = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+        assert_eq!(third.state, LexiconState::Active);
+        assert_eq!(third.state_changed_at, second.state_changed_at);
+
+        // One accept turns a pending entry on; undo puts it back.
+        let tauri = store
+            .record_learned_candidate(LexiconKind::Replacement, "Tauri", Some("tory"), None)
+            .unwrap();
+        let accepted = store
+            .set_lexicon_state(tauri.id, LexiconState::Active)
+            .unwrap();
+        assert_eq!(accepted.state, LexiconState::Active);
+        assert!(accepted.state_changed_at >= tauri.state_changed_at);
+        let undone = store
+            .set_lexicon_state(tauri.id, LexiconState::Pending)
+            .unwrap();
+        assert_eq!(undone.state, LexiconState::Pending);
+        assert_eq!(undone.evidence_count, 1);
+
+        // Turned off by the user: stays off however often it is seen.
+        let off = store
+            .set_lexicon_state(tauri.id, LexiconState::Muted)
+            .unwrap();
+        assert_eq!(off.muted_reason, Some(MutedReason::User));
+        let seen = store
+            .record_learned_candidate(LexiconKind::Replacement, "Tauri", Some("tory"), None)
+            .unwrap();
+        assert_eq!(seen.state, LexiconState::Muted);
+        assert_eq!(seen.muted_reason, Some(MutedReason::User));
+        assert!(seen.last_seen_at >= off.last_seen_at);
+        let on = store
+            .set_lexicon_state(tauri.id, LexiconState::Active)
+            .unwrap();
+        assert!(on.muted_reason.is_none());
+    }
+
+    #[test]
+    fn changing_a_fix_back_drops_only_learned_entries() {
+        let store = Store::open_in_memory().unwrap();
+        let kube = store
+            .record_learned_candidate(LexiconKind::Replacement, "Kube", Some("cube"), None)
+            .unwrap();
+        store
+            .record_learned_candidate(LexiconKind::Replacement, "Kube", Some("cube"), None)
+            .unwrap();
+        let scoped = store
+            .record_learned_candidate(LexiconKind::Spelling, "Kube", None, Some("slack"))
+            .unwrap();
+        let elsewhere = store
+            .record_learned_candidate(LexiconKind::Spelling, "Kube", None, Some("notes"))
+            .unwrap();
+        let user = store.upsert_lexicon_entry(&spelling("Kube")).unwrap();
+
+        let dropped = store
+            .drop_reverted_learned(" Kube ", Some("Slack"))
+            .unwrap();
+        let ids: Vec<_> = dropped.iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, [kube.id, scoped.id]);
+        assert!(
+            dropped
+                .iter()
+                .all(|entry| entry.state == LexiconState::Muted
+                    && entry.muted_reason == Some(MutedReason::Reverted))
+        );
+        let rows = store.list_lexicon(&LexiconFilters::default()).unwrap();
+        let state = |id| rows.iter().find(|entry| entry.id == id).unwrap().state;
+        assert_eq!(state(elsewhere.id), LexiconState::Pending);
+        assert_eq!(state(user.id), LexiconState::Active);
+
+        // Seeing the fix again does not bring back a fix the user rejected.
+        let again = store
+            .record_learned_candidate(LexiconKind::Replacement, "Kube", Some("cube"), None)
+            .unwrap();
+        assert_eq!(again.state, LexiconState::Muted);
+        assert_eq!(again.muted_reason, Some(MutedReason::Reverted));
+        // Restore turns it on and clears the reason.
+        let restored = store
+            .set_lexicon_state(kube.id, LexiconState::Active)
+            .unwrap();
+        assert!(restored.muted_reason.is_none());
+        assert!(store.drop_reverted_learned("  ", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unused_learned_entries_mute_after_ninety_days_and_wake_when_seen() {
+        let store = Store::open_in_memory().unwrap();
+        let learned = store
+            .upsert_lexicon_entry(&LexiconInput {
+                source: LexiconSource::Learned,
+                evidence_count: 2,
+                ..spelling("Grafana")
+            })
+            .unwrap();
+        let used = store
+            .upsert_lexicon_entry(&LexiconInput {
+                source: LexiconSource::Learned,
+                ..spelling("GraphQL")
+            })
+            .unwrap();
+        store.upsert_lexicon_entry(&spelling("SwiftUI")).unwrap();
+        let pending = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+
+        let now = Utc::now();
+        assert_eq!(store.mute_unused_learned(now).unwrap(), 0);
+        let later = now + Duration::days(MUTE_UNUSED_AFTER_DAYS) + Duration::minutes(1);
+        // A use inside the window keeps an entry on.
+        store
+            .write(|c| {
+                c.execute(
+                    "UPDATE lexicon SET last_used_at = ?2 WHERE id = ?1",
+                    params![used.id.to_string(), ms(later - Duration::days(1))],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.mute_unused_learned(later).unwrap(), 1);
+        let rows = store.list_lexicon(&LexiconFilters::default()).unwrap();
+        let row = |id| rows.iter().find(|entry| entry.id == id).unwrap().clone();
+        assert_eq!(row(learned.id).state, LexiconState::Muted);
+        assert_eq!(row(learned.id).muted_reason, Some(MutedReason::Unused));
+        assert_eq!(row(used.id).state, LexiconState::Active);
+        assert_eq!(row(pending.id).state, LexiconState::Pending);
+        assert_eq!(
+            store.active_spellings(None).unwrap(),
+            ["GraphQL", "SwiftUI"]
+        );
+
+        let woken = store
+            .record_learned_candidate(LexiconKind::Spelling, "Grafana", None, None)
+            .unwrap();
+        assert_eq!(woken.state, LexiconState::Active);
+        assert!(woken.muted_reason.is_none());
+        assert_eq!(woken.evidence_count, 3);
+    }
+
+    #[test]
+    fn learned_entries_are_capped_least_useful_first() {
+        let store = Store::open_in_memory().unwrap();
+        let user = store.upsert_lexicon_entry(&spelling("SwiftUI")).unwrap();
+        let mut ids = Vec::new();
+        for n in 0..LEARNED_CAP {
+            ids.push(
+                store
+                    .record_learned_candidate(
+                        LexiconKind::Spelling,
+                        &format!("Word{n}"),
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                    .id,
+            );
+        }
+        // An active entry, a rejected one and a muted one compete with pending ones.
+        store
+            .set_lexicon_state(ids[0], LexiconState::Active)
+            .unwrap();
+        store.drop_reverted_learned("Word1", None).unwrap();
+        store
+            .set_lexicon_state(ids[2], LexiconState::Muted)
+            .unwrap();
+
+        let newest = store
+            .record_learned_candidate(LexiconKind::Spelling, "Newest", None, None)
+            .unwrap();
+        let rows = store.list_lexicon(&LexiconFilters::default()).unwrap();
+        let has = |id| rows.iter().any(|entry| entry.id == id);
+        let learned = rows
+            .iter()
+            .filter(|entry| entry.source == LexiconSource::Learned)
+            .count();
+        assert_eq!(learned, LEARNED_CAP as usize);
+        assert!(has(user.id) && has(newest.id) && has(ids[0]) && has(ids[1]));
+        assert!(!has(ids[2]), "the user-muted entry goes first");
+
+        let next = store
+            .record_learned_candidate(LexiconKind::Spelling, "Next", None, None)
+            .unwrap();
+        let rows = store.list_lexicon(&LexiconFilters::default()).unwrap();
+        let has = |id| rows.iter().any(|entry| entry.id == id);
+        assert!(has(next.id) && has(ids[0]) && has(ids[1]));
+        assert!(!has(ids[3]), "then the oldest pending entry");
     }
 
     #[test]
