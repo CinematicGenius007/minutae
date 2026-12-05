@@ -866,6 +866,39 @@ pub async fn delete_lexicon_entry(state: State<'_, AppState>, id: String) -> R<(
         .map_err(err)
 }
 
+/// What saving an edited dictation would teach. Pure: nothing is written.
+#[tauri::command]
+pub async fn preview_dictation_edit(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+) -> R<dto::DictationEditPreview> {
+    let id = uuid(&id)?;
+    state
+        .store
+        .call(move |store| crate::history_edit::preview(store, id, &text))
+        .await
+        .map_err(err)
+}
+
+/// Saves an edited dictation, then learns from the edit (DIC-24).
+#[tauri::command]
+pub async fn save_dictation_edit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+) -> R<dto::DictationEditResult> {
+    let id = uuid(&id)?;
+    let result = state
+        .store
+        .call(move |store| crate::history_edit::save(store, id, &text))
+        .await
+        .map_err(err)?;
+    let _ = app.emit(dto::ev::DICTATIONS_CHANGED, ());
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn preview_dictation_shape(
     state: State<'_, AppState>,

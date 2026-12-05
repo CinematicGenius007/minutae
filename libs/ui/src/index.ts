@@ -33,6 +33,7 @@ export { DropdownMenu, type DropdownMenuProps, type MenuAction, type MenuEntry }
 
 // inputs
 export { TextField, type TextFieldProps } from "./components/TextField";
+export { Textarea, type TextareaProps } from "./components/Textarea";
 export { SearchField, type SearchFieldProps } from "./components/SearchField";
 export { MenuPreview, type MenuPreviewProps, Select, type SelectEntry, type SelectOption, type SelectProps } from "./components/Select";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./components/Segmented";

@@ -127,20 +127,6 @@
 .providerDetail { font-size: var(--fs-caption); line-height: var(--lh-caption); color: var(--muted); }
 .providerRight { flex-shrink: 0; width: 150px; display: flex; justify-content: flex-end; align-items: center; }
 
-/* Vocabulary (Dictation) */
-.vocabForm { display: flex; }
-.vocabField { flex: 1 1 0; }
-.vocabField .addBtn {
-  height: var(--h-select);
-  padding-inline: var(--s-4);
-  margin-right: calc(var(--s-3) - var(--s-4));
-  border: 0;
-  border-radius: calc(var(--radius-sm) - var(--hairline));
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-}
-.tags { display: flex; flex-wrap: wrap; gap: var(--s-3); }
-
 /* Shortcut recorder keycap */
 .capButton {
   display: inline-flex;

@@ -268,8 +268,21 @@ Settings responses and writes omit the old field. Dictation uses active spelling
 app in the Whisper prompt and fuzzy correction. Meeting transcription, live captions, and the
 shape preview use active global spellings. Applying replacement entries is tracked in DIC-21.
 
-The Dictation settings editor shows active global user spellings. The browser mock accepts
-`?lexicon=empty|loading|error` to exercise its states.
+Settings → Dictation → Vocabulary (`/settings/dictation/vocabulary`) lists the lexicon in three
+sections: your words (user spellings), replacements (user pairs), and learned entries (any other
+source) with their status and Keep, Undo, Restore, Turn on and Remove actions. The browser mock
+accepts `?lexicon=empty|loading|error` to exercise its states.
+
+### Editing a dictation (DIC-24)
+
+| Command | Contract |
+|---|---|
+| `preview_dictation_edit(id, text)` | Read-only. Returns `DictationEditPreview { teaches: LearnedLabel[] }`: what saving would teach. `LearnedLabel` is `{ kind, label }` with a `heard → written` label for replacements. The UI calls it after typing pauses for about 250 ms. |
+| `save_dictation_edit(id, text)` | Saves the text (the UI sends it trimmed) and learns from the change. Returns `DictationEditResult { dictation, learned: LexiconEntry[], dropped: LexiconEntry[] }`: `learned` are the entries it added or advanced, `dropped` the learned fixes the edit changed back. An empty text is refused. Emits `dictations://changed`. |
+
+`Dictation` carries `originalText` (text as first inserted, null until edited), `editedAt` (null
+until edited) and `taught` (labels of what edits taught). Diffing and learning run in Rust. The mock
+accepts `?dictationEdit=error` to make saving fail.
 
 ## Dictation model residency and latency logs
 

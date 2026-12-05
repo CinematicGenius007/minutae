@@ -164,6 +164,41 @@ pub fn detect_reverts<'a>(original: &str, edited: &str, learned: &'a [String]) -
     out
 }
 
+/// What one saved edit of a dictation teaches (DIC-24).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditLessons {
+    /// Fixes to record as learned sightings.
+    pub candidates: Vec<CorrectionCandidate>,
+    /// Learned phrases the edit changed back.
+    pub reverted: Vec<String>,
+}
+
+/// Everything saving `edited` over `previous` teaches the lexicon: new
+/// candidates, and which of `learned` (phrases of pending or active learned
+/// entries that apply to this dictation) the user changed back. Pure: the
+/// editor previews it while typing, and the save command records it.
+pub fn lessons_from_edit(previous: &str, edited: &str, learned: &[String]) -> EditLessons {
+    if previous == edited {
+        return EditLessons::default();
+    }
+    EditLessons {
+        candidates: detect_corrections(previous, edited),
+        reverted: detect_reverts(previous, edited, learned)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+/// Short label for a candidate in the UI: "post hog → PostHog" for a
+/// replacement, "PostHog" for a spelling.
+pub fn candidate_label(candidate: &CorrectionCandidate) -> String {
+    match &candidate.heard {
+        Some(heard) => format!("{heard} \u{2192} {}", candidate.phrase),
+        None => candidate.phrase.clone(),
+    }
+}
+
 fn texts(words: &[Word]) -> Vec<&str> {
     words.iter().map(|w| w.text.as_str()).collect()
 }

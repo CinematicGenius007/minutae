@@ -3,6 +3,7 @@
 .ok { background: var(--ok); }
 .onair { background: var(--onair); }
 .off { background: var(--faint); }
+.pending { border: var(--rule-strong) solid var(--ink); background: transparent; }
 .pulse { animation: mn-pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 
@@ -18,6 +19,11 @@
   text-transform: uppercase;
   color: var(--muted);
 }
+
+.meta { gap: var(--s-3); }
+.meta .dot { width: 8px; height: 8px; }
+.meta .label { font-family: var(--font-mono); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--ink); }
+.meta.isOff .label { color: var(--muted); }
 
 /* Progress: 3 px track, ink fill, mono caption */
 .progress { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -42,6 +48,7 @@
 
 @media (forced-colors: active) {
   .dot { border: var(--hairline) solid CanvasText; }
+  .pending { forced-color-adjust: none; background: Canvas; border-color: CanvasText; }
   .ok, .onair { forced-color-adjust: none; background: Highlight; border-color: Highlight; }
   .off { forced-color-adjust: none; background: Canvas; border-color: GrayText; }
   .track { forced-color-adjust: none; height: 5px; border: var(--hairline) solid CanvasText; background: Canvas; }

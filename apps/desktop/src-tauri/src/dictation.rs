@@ -1201,6 +1201,9 @@ mod tests {
                 word_count: 1,
                 duration_ms: 500,
                 inserted: false,
+                original_text: None,
+                edited_at: None,
+                taught: Vec::new(),
             })
             .unwrap();
         save_dictation_audio(&path, &[0.0, 0.5]).unwrap();

@@ -10,6 +10,7 @@ import type {
   Meeting, LegacyScan, ImportProgress, ImportFinished, UpdateStatus,
   ActionChangeResult, SavedActionItem, ActionItemInput, MeetingContents, MeetingDeletion, MeetingPart, MeetingWaveform,
   RecordingDiscard, RecordingDiscardInfo, WaveformRange, LexiconEntry, LexiconFilters, LexiconInput, LexiconState,
+  DictationEditPreview, DictationEditResult,
 } from "./types";
 import { mockInvoke, mockListen } from "./mock";
 
@@ -134,6 +135,8 @@ export const api = {
   dictationStats: () => call<DictationStats>("dictation_stats"),
   deleteAllDictations: () => call<void>("delete_all_dictations"),
   deleteDictation: (id: Uuid) => call<void>("delete_dictation", { id }),
+  previewDictationEdit: (id: Uuid, text: string) => call<DictationEditPreview>("preview_dictation_edit", { id, text }),
+  saveDictationEdit: (id: Uuid, text: string) => call<DictationEditResult>("save_dictation_edit", { id, text }),
 
   // library
   search: (query: string, kind: SearchKind = "all") => call<SearchHit[]>("search", { query, kind }),

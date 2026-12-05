@@ -1,0 +1,120 @@
+/* Dictation › Vocabulary (Paper D2). Rows are lanes: words · source · state · actions. */
+.page { display: flex; flex-direction: column; gap: var(--s-10); }
+
+.header { display: flex; flex-direction: column; gap: var(--s-3); }
+.crumbs { font-size: var(--fs-caption); line-height: var(--lh-caption); color: var(--muted); }
+.crumbLink { color: var(--muted); text-decoration: underline; text-decoration-thickness: var(--hairline); text-underline-offset: 3px; }
+.crumbLink:hover { color: var(--ink); }
+.lead { font-size: var(--fs-body); line-height: var(--lh-body-loose); color: var(--muted); }
+
+.block { display: flex; flex-direction: column; gap: var(--s-5); }
+
+.form { display: flex; align-items: center; gap: var(--s-4); }
+.field { flex: 1 1 0; }
+.formArrow { flex-shrink: 0; color: var(--muted); font-size: var(--fs-body-sm); }
+.addInline {
+  height: var(--h-select);
+  padding-inline: var(--s-4);
+  margin-right: calc(var(--s-3) - var(--s-4));
+  border: 0;
+  border-radius: calc(var(--radius-sm) - var(--hairline));
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.tags { display: flex; flex-wrap: wrap; gap: var(--s-3); }
+.hint { font-size: var(--fs-caption); line-height: var(--lh-caption); color: var(--muted); }
+
+.rows { display: flex; flex-direction: column; }
+.row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: var(--s-7);
+  padding-block: calc(var(--s-4) + var(--s-1));
+  border-bottom: var(--hairline) solid var(--line);
+}
+.row::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(var(--s-4) * -1);
+  z-index: -1;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  opacity: 0;
+  transition: opacity var(--t-fast);
+}
+.row:hover::before, .row:focus-within::before { opacity: 1; }
+
+.phrase {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-body-sm);
+  line-height: var(--lh-body-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.heard { color: var(--muted); }
+.arrow { margin-inline: var(--s-3); }
+.source {
+  flex-shrink: 0;
+  width: 196px;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+.status { flex-shrink: 0; width: 168px; display: flex; align-items: center; }
+.used { font-family: var(--font-mono); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--muted); }
+.actions { flex-shrink: 0; width: 132px; display: flex; align-items: center; justify-content: flex-end; gap: var(--s-4); }
+
+/* Dropped words read as struck through; muted words go quiet. */
+.dropped .phrase { text-decoration: line-through; text-decoration-thickness: var(--hairline); color: var(--muted); }
+.dim .phrase { color: var(--muted); }
+
+.explain {
+  padding-block: var(--s-4);
+  border-bottom: var(--hairline) solid var(--line);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+.more { margin-block: var(--s-3); }
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-3);
+  padding-block: var(--s-8);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.emptyTitle { font-size: var(--fs-heading); line-height: var(--lh-heading); letter-spacing: var(--tr-heading); font-weight: var(--fw-semibold); color: var(--ink); }
+.emptyBody { max-width: var(--reading-max); font-size: var(--fs-body); line-height: var(--lh-body-loose); color: var(--muted); }
+.textLink {
+  margin-top: var(--s-3);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 3px;
+}
+.textLink:hover { text-decoration-thickness: 2px; }
+
+/* Narrower windows: the words take a line, the rest wraps under them. */
+@media (max-width: 1299px) {
+  .row { flex-wrap: wrap; row-gap: var(--s-2); column-gap: var(--s-5); }
+  .phrase { flex: 1 0 100%; }
+  .source { width: auto; flex: 1 1 0; min-width: 0; }
+  .status { width: auto; }
+  .actions { width: auto; margin-inline-start: auto; }
+}
+@media (max-width: 899px) {
+  .form { flex-wrap: wrap; }
+  .formArrow { display: none; }
+  .field { flex-basis: 100%; }
+}
+@media (forced-colors: active) {
+  .row::before { display: none; }
+}

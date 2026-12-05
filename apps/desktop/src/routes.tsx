@@ -22,7 +22,7 @@ export const paths = {
   live: "/live",
   dictate: "/dictate",
   library: "/library",
-  settings: "/settings/:section?",
+  settings: "/settings/:section?/:sub?",
   onboarding: "/onboarding",
   gallery: "/gallery",
   hud: "/hud",

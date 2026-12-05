@@ -181,6 +181,14 @@ pub struct Dictation {
     pub word_count: u32,
     pub duration_ms: u64,
     pub inserted: bool,
+    /// The text as first inserted; set by the first edit from History (DIC-24).
+    #[serde(default)]
+    pub original_text: Option<String>,
+    #[serde(default)]
+    pub edited_at: Option<DateTime<Utc>>,
+    /// Short labels for what edits taught the lexicon ("post hog → PostHog").
+    #[serde(default)]
+    pub taught: Vec<String>,
 }
 
 /// Classified failure shown to the user as one sentence + one fix.

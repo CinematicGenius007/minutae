@@ -18,10 +18,11 @@ import {
 import { MoreHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, events } from "../../lib/api";
-import type { Dictation } from "../../lib/types";
+import type { Dictation, DictationEditResult, LexiconEntry } from "../../lib/types";
 import { toKitShortcut } from "../settings/shared/format";
 import { errorText, useEvent, useLoad, usePlatformInfo, useSettings, useShortcut, useShortcutStatus } from "../../hooks";
 import p from "../settings/shared/page.module.css";
+import { RowEditor } from "./RowEditor";
 import s from "./dictate.module.css";
 
 const SPOKEN_KEY: Record<string, string> = {
@@ -46,6 +47,18 @@ function spokenKeyLabel(label: string): string {
     .join(" ");
 }
 
+function lexiconLabel(entry: LexiconEntry): string {
+  return entry.kind === "replacement" && entry.heard ? `${entry.heard} → ${entry.phrase}` : entry.phrase;
+}
+
+/** The toast after a history edit: what it taught and what it made Minutae stop doing. */
+function savedMessage({ learned, dropped }: DictationEditResult): string {
+  const parts: string[] = [];
+  if (learned.length > 0) parts.push(`Taught it ${learned.map(lexiconLabel).join(", ")}`);
+  if (dropped.length > 0) parts.push(`Stopped using ${dropped.map(lexiconLabel).join(", ")}`);
+  return parts.length > 0 ? `Saved. ${parts.join(". ")}` : "Dictation updated";
+}
+
 function previewText(text: string): string {
   const trimmed = text.trim();
   return trimmed.length > 40 ? `${trimmed.slice(0, 40).trimEnd()}…` : trimmed;
@@ -58,13 +71,16 @@ export default function DictateScreen() {
   const toast = useToast();
   const { settings } = useSettings();
   const shortcuts = useShortcutStatus();
-  const [list, reloadList] = useLoad(() => api.listDictations(100));
+  const [list, reloadList, setList] = useLoad(() => api.listDictations(100));
   const [stats, reloadStats] = useLoad(() => api.dictationStats());
   const [query, setQuery] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Dictation | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const recentRef = useRef<HTMLElement>(null);
+  const editRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const focusAfterEdit = useRef<string | null>(null);
   const copyRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const moreRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const returnFocusId = useRef<string | null>(null);
@@ -111,6 +127,16 @@ export default function DictateScreen() {
     }
   }, [list.status, rows]);
 
+  // After the editor closes (Save, Cancel or Esc), keyboard focus goes back to that row's Edit link.
+  useEffect(() => {
+    const id = focusAfterEdit.current;
+    if (editingId !== null || !id) return;
+    const el = editRefs.current.get(id);
+    if (!el) return;
+    focusAfterEdit.current = null;
+    el.focus();
+  }, [editingId, list]);
+
   // After a keyboard/AT retry recovers from an error, move focus from the unmounted "Try again"
   // button to the Recent heading so screen readers land at the top of the loaded section without
   // leaving a stray focus ring on a mouse retry.
@@ -127,6 +153,22 @@ export default function DictateScreen() {
       .copyText(d.text)
       .then(() => toast.show({ title: "Dictation copied" }))
       .catch((e) => toast.show({ title: `Couldn't copy. ${errorText(e)}` }));
+  };
+
+  const closeEditor = () => {
+    focusAfterEdit.current = editingId;
+    setEditingId(null);
+  };
+
+  const saved = (result: DictationEditResult) => {
+    setList((state) =>
+      state.data
+        ? { status: "ready", error: null, data: state.data.map((row) => (row.id === result.dictation.id ? result.dictation : row)) }
+        : state,
+    );
+    closeEditor();
+    toast.show({ title: savedMessage(result) });
+    void reloadStats();
   };
 
   const remove = (d: Dictation) => {
@@ -289,17 +331,51 @@ export default function DictateScreen() {
               <ul className={s.list} role="list">
                 {rows.map((d) => {
                   const snippet = previewText(d.text);
+                  if (d.id === editingId) {
+                    return (
+                      <li key={d.id} className={cx(s.row, s.rowEditing)}>
+                        <time className={s.time} dateTime={d.createdAt}>
+                          {formatRelativeDate(new Date(d.createdAt))}
+                        </time>
+                        <RowEditor dictation={d} onCancel={closeEditor} onSaved={saved} />
+                        <span className={s.app}>{d.targetApp ?? "Copied"}</span>
+                        <span className={s.words}>
+                          {d.wordCount} {d.wordCount === 1 ? "word" : "words"}
+                        </span>
+                        <span className={s.actions} />
+                      </li>
+                    );
+                  }
                   return (
                     <li key={d.id} className={s.row}>
                       <time className={s.time} dateTime={d.createdAt}>
                         {formatRelativeDate(new Date(d.createdAt))}
                       </time>
-                      <p className={s.text}>{d.text}</p>
+                      <p className={s.text}>
+                        {d.text}
+                        {d.editedAt ? (
+                          <span className={s.edited}>
+                            Edited{d.taught.length > 0 ? ` · taught it ${d.taught.join(", ")}` : ""}
+                          </span>
+                        ) : null}
+                      </p>
                       <span className={s.app}>{d.targetApp ?? "Copied"}</span>
                       <span className={s.words}>
                         {d.wordCount} {d.wordCount === 1 ? "word" : "words"}
                       </span>
                       <span className={s.actions}>
+                        <Button
+                          ref={(el) => {
+                            if (el) editRefs.current.set(d.id, el);
+                            else editRefs.current.delete(d.id);
+                          }}
+                          variant="quiet"
+                          className={cx(s.copy, s.edit)}
+                          onClick={() => setEditingId(d.id)}
+                          aria-label={`Edit “${snippet}”`}
+                        >
+                          Edit
+                        </Button>
                         <Button
                           ref={(el) => {
                             if (el) copyRefs.current.set(d.id, el);
@@ -347,6 +423,9 @@ export default function DictateScreen() {
                 })}
               </ul>
             )}
+            {list.status === "ready" && rows.length > 0 ? (
+              <p className={s.note}>Edit shows on hover or focus · Enter opens it · Esc cancels</p>
+            ) : null}
           </section>
         </div>
       </div>

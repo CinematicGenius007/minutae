@@ -64,6 +64,17 @@
 .input:disabled::placeholder { color: var(--faint); }
 .mono { font-family: var(--font-mono); font-size: var(--fs-body-sm); }
 
+/* Textarea: same box, grows with its text. Body text sits on the list's 24 px line. */
+.areaBox { height: auto; align-items: stretch; padding-block: var(--s-4); }
+.area {
+  height: auto;
+  min-height: var(--s-7);
+  resize: none;
+  overflow: hidden;
+  font-size: var(--fs-body);
+  line-height: var(--s-7);
+}
+
 .adornment { display: inline-flex; align-items: center; color: var(--muted); flex-shrink: 0; }
 
 /* Search: 36 px, 14 px text, leading icon, trailing shortcut */

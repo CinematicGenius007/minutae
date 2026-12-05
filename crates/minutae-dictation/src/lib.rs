@@ -36,7 +36,10 @@ pub use controller::{
     DictationConfig, DictationController, DictationDeps, DictationEvent, DictationState,
     FinishedDictation, HudFixAction, HudState, QUICK_PRESETS,
 };
-pub use correction::{CorrectionCandidate, CorrectionKind, detect_corrections, detect_reverts};
+pub use correction::{
+    CorrectionCandidate, CorrectionKind, EditLessons, candidate_label, detect_corrections,
+    detect_reverts, lessons_from_edit,
+};
 pub use insert::{CopyReason, InsertOutcome, Inserter, InsertionControl, SystemInserter};
 pub use platform::{
     InsertionSupport, SessionKind, accessibility_trusted, frontmost_app_name, insertion_support,

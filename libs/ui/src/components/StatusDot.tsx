@@ -2,14 +2,15 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { cx } from "../lib/cx";
 import s from "./Status.module.css";
 
-export type StatusTone = "ok" | "onair" | "off";
+/** pending = an empty ring: not on yet. off = a faint dot. */
+export type StatusTone = "ok" | "onair" | "off" | "pending";
 
 export interface StatusDotProps extends HTMLAttributes<HTMLSpanElement> {
   tone: StatusTone;
   /** Always pair the dot with a word (§2): Ready, On air, Off. */
   label: ReactNode;
-  /** body = 13 px text; caps = mono 11 uppercase (sidebar mic status). */
-  variant?: "body" | "caps";
+  /** body = 13 px text; caps = mono 11 uppercase (sidebar mic status); meta = mono 12, ink (list state lanes). */
+  variant?: "body" | "caps" | "meta";
   /** Pulse the on-air dot (default true for tone onair). */
   pulse?: boolean;
 }

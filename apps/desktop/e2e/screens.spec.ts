@@ -44,6 +44,15 @@ async function chooseRetention(page: Page, name: string) {
   await page.getByRole("option", { name, exact: true }).click();
 }
 
+/** Opens the inline editor on the "Refactor the recorder" row and changes one word. */
+const editRecorder = async (page: Page) => {
+  await page.getByRole("button", { name: /^Edit “Refactor the recorder/ }).click();
+  const area = page.getByRole("textbox", { name: "Edit dictation" });
+  await expect(area).toBeFocused();
+  await area.fill("Refactor the Recorder so it writes chunks to disk every thirty seconds instead of holding the whole buffer.");
+  await expect(page.getByText("Saving teaches it")).toBeVisible();
+};
+
 const SHOTS: Shot[] = [
   { name: "meetings", route: "/", ready: "Q2 Design Sync" },
   { name: "meetings-empty", route: "/", query: "state=empty" },
@@ -57,6 +66,18 @@ const SHOTS: Shot[] = [
   { name: "dictate-empty", route: "/dictate", query: "state=empty" },
   { name: "dictate-error", route: "/dictate", query: "dictations=error", ready: "Couldn't load your dictations." },
   { name: "dictate-wayland", route: "/dictate", query: "os=linux&session=wayland", ready: "Global Esc cancellation is unavailable on Wayland." },
+  { name: "dictate-editing", route: "/dictate", ready: "Running ten minutes late", act: editRecorder },
+  {
+    name: "dictate-edit-error",
+    route: "/dictate",
+    query: "dictationEdit=error",
+    ready: "Running ten minutes late",
+    act: async (page) => {
+      await editRecorder(page);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.getByText("Couldn't save it.")).toBeVisible();
+    },
+  },
   {
     name: "dictate-retention",
     route: "/settings/dictation",
@@ -67,7 +88,7 @@ const SHOTS: Shot[] = [
       await expect(retentionSelect(page)).toHaveText("7 days");
       await page.getByRole("link", { name: "Dictate", exact: true }).click();
       await settle(page, "Keep for 7 days");
-      await expect(page.getByText("Standup: finished the model")).toHaveCount(0);
+      await expect(page.getByText("Standup: finished the Minutae model")).toHaveCount(0);
       await expect(page.getByText("Running ten minutes late")).toBeVisible();
     },
   },
@@ -128,6 +149,18 @@ const SHOTS: Shot[] = [
     name: `settings-${s}`,
     route: `/settings/${s}`,
   })),
+  { name: "settings-dictation-vocabulary", route: "/settings/dictation/vocabulary", ready: "Show all learned words" },
+  { name: "settings-dictation-vocabulary-empty", route: "/settings/dictation/vocabulary", query: "lexicon=empty", ready: "Nothing learned yet" },
+  { name: "settings-dictation-vocabulary-error", route: "/settings/dictation/vocabulary", query: "lexicon=error", ready: "Couldn't load your words." },
+  {
+    name: "settings-dictation-vocabulary-all",
+    route: "/settings/dictation/vocabulary",
+    ready: "Show all learned words",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Show all learned words" }).click();
+      await expect(page.getByText("Prakash Iyer")).toBeVisible();
+    },
+  },
   // Linux Wayland: shortcuts through the GlobalShortcuts portal, without key releases, and with no portal.
   { name: "settings-dictation-wayland", route: "/settings/dictation", query: "os=linux&session=wayland", ready: "Change in system settings" },
   {
@@ -313,9 +346,10 @@ test("⌘K on Dictate opens Library search", async ({ page, browserName }) => {
   await expect(page.getByRole("searchbox").first()).toBeFocused();
 });
 
-test("adds and removes a word in Dictation settings", async ({ page }) => {
-  await open(page, "light", "/settings/dictation", "lexicon=empty");
-  await expect(page.getByText("No words yet.", { exact: false })).toBeVisible();
+test("adds and removes a word in Dictation vocabulary", async ({ page }) => {
+  await open(page, "light", "/settings/dictation/vocabulary", "lexicon=empty");
+  await settle(page, "Nothing learned yet");
+  await expect(page.getByText("None yet.", { exact: false })).toBeVisible();
   const field = page.getByRole("textbox", { name: "Add a word" });
   await field.fill("CoreAudio");
   await field.press("Enter");
@@ -327,8 +361,64 @@ test("adds and removes a word in Dictation settings", async ({ page }) => {
   await expect(field).toHaveValue("");
   await expect(remove).toHaveCount(1);
   await remove.click();
-  await expect(page.getByText("No words yet.", { exact: false })).toBeVisible();
+  await expect(page.getByText("None yet.", { exact: false })).toBeVisible();
 });
+
+test("a typed pair becomes a replacement, from one field or two", async ({ page }) => {
+  await open(page, "light", "/settings/dictation/vocabulary", "lexicon=empty");
+  await settle(page, "Nothing learned yet");
+  const field = page.getByRole("textbox", { name: "Add a word" });
+  await field.fill("k8s → Kubernetes");
+  await expect(page.getByRole("textbox", { name: "Write as" })).toBeVisible();
+  await field.press("Enter");
+  await expect(page.getByRole("button", { name: "Remove k8s → Kubernetes" })).toBeVisible();
+  await expect(page.getByText("Added by you · all apps")).toBeVisible();
+
+  await field.fill("pea are");
+  await page.getByRole("textbox", { name: "Write as" }).fill("PR");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove pea are → PR" })).toBeVisible();
+});
+
+test("vocabulary learned rows: keep, undo, restore and show all", async ({ page }) => {
+  await open(page, "light", "/settings/dictation/vocabulary");
+  await settle(page, "Show all learned words");
+  await expect(page.getByText("1 pending · 4 active · 1 muted · 1 dropped")).toBeVisible();
+
+  // Pending: Keep makes it active.
+  await expect(page.getByText("Pending · 1 of 2")).toBeVisible();
+  await page.getByRole("button", { name: "Keep post hog → PostHog" }).click();
+  await expect(page.getByText("Pending · 1 of 2")).toHaveCount(0);
+  await expect(page.getByText("0 pending", { exact: false })).toHaveCount(0);
+
+  // Just changed: Undo sends it back to pending.
+  const undo = page.getByRole("button", { name: "Undo tory → Tauri" });
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect(page.getByRole("button", { name: "Undo tory → Tauri" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Keep tory → Tauri" })).toBeVisible();
+
+  // Dropped: Restore brings it back.
+  await expect(page.getByText("Dropped", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Restore cube → Kube" }).click();
+  await expect(page.getByText("Dropped", { exact: true })).toHaveCount(0);
+
+  const showAll = page.getByRole("button", { name: "Show all learned words" });
+  await expect(showAll).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("Prakash Iyer")).toHaveCount(0);
+  await showAll.click();
+  await expect(page.getByText("Prakash Iyer")).toBeVisible();
+  await page.getByRole("button", { name: "Show fewer" }).click();
+  await expect(page.getByText("Prakash Iyer")).toHaveCount(0);
+});
+
+for (const theme of THEMES) {
+  test(`vocabulary loading state (${theme})`, async ({ page }) => {
+    await open(page, theme, "/settings/dictation/vocabulary", "lexicon=loading");
+    await expect(page.getByRole("status").filter({ hasText: "Loading your words…" })).toBeVisible();
+    await expect(page).toHaveScreenshot(`settings-dictation-vocabulary-loading-${theme}.png`);
+  });
+}
 
 test("cancel and Escape keep dictation retention and return focus to the select", async ({ page }) => {
   await open(page, "light", "/settings/dictation", "oldDictations");
@@ -346,7 +436,7 @@ test("cancel and Escape keep dictation retention and return focus to the select"
   await expect(retentionSelect(page)).toBeFocused();
 
   await page.getByRole("link", { name: "Dictate", exact: true }).click();
-  await expect(page.getByText("Standup: finished the model")).toBeVisible();
+  await expect(page.getByText("Standup: finished the Minutae model")).toBeVisible();
 });
 
 test("lengthening dictation retention saves immediately", async ({ page }) => {
@@ -450,6 +540,9 @@ const A11Y_ROUTES: [string, string, string?][] = [
   ["settings-transcription", "/settings/transcription"],
   ["settings-summaries", "/settings/summaries"],
   ["settings-dictation", "/settings/dictation"],
+  ["settings-dictation-vocabulary", "/settings/dictation/vocabulary"],
+  ["settings-dictation-vocabulary-empty", "/settings/dictation/vocabulary", "lexicon=empty"],
+  ["settings-dictation-vocabulary-error", "/settings/dictation/vocabulary", "lexicon=error"],
   ["settings-dictation-wayland", "/settings/dictation", "os=linux&session=wayland&portal=press"],
   ["settings-dictation-wayland-noportal", "/settings/dictation", "os=linux&session=wayland&portal=none"],
   ["settings-storage", "/settings/storage"],
@@ -1076,10 +1169,16 @@ test("dictate a11y: keyboard order, focus rings, and focus restoration after can
       return check(el) || check(el.parentElement);
     });
 
-  // Tab order: Search -> row 1 Copy -> row 1 More actions -> row 2 Copy.
+  // Tab order: Search -> row 1 Edit -> row 1 Copy -> row 1 More actions -> row 2 Edit.
   const search = page.getByRole("searchbox", { name: "Search dictations" });
   await search.focus();
   expect(await hasRing()).toBe(true);
+
+  await page.keyboard.press("Tab");
+  const firstEdit = page.getByRole("button", { name: /^Edit “Thanks for the notes/ });
+  await expect(firstEdit).toBeFocused();
+  expect(await hasRing()).toBe(true);
+  await expect(firstEdit).toHaveCSS("opacity", "1");
 
   await page.keyboard.press("Tab");
   const firstCopy = page.getByRole("button", { name: /^Copy “Thanks for the notes/ });
@@ -1114,6 +1213,89 @@ test("dictate a11y: keyboard order, focus rings, and focus restoration after can
   await page.getByRole("menuitem", { name: "Delete…" }).click();
   await dialog.getByRole("button", { name: "Delete dictation" }).click();
   await expect(page.getByRole("button", { name: /^Copy “Refactor the recorder/ })).toBeFocused();
+});
+
+// ── Dictate: editing a past dictation ───────────────────────────────────────
+
+test("dictate edit: Edit shows on hover and focus, Esc cancels and returns focus to Edit", async ({ page }) => {
+  await open(page, "light", "/dictate");
+  await settle(page, "Running ten minutes late");
+  const edit = page.getByRole("button", { name: /^Edit “Running ten minutes late/ });
+  await expect(edit).toHaveCSS("opacity", "0");
+  await page.getByText("Running ten minutes late").hover();
+  await expect(edit).toHaveCSS("opacity", "1");
+  await expect(page.getByText("Edit shows on hover or focus · Enter opens it · Esc cancels")).toBeVisible();
+
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const area = page.getByRole("textbox", { name: "Edit dictation" });
+  await expect(area).toBeFocused();
+  await expect(area).toHaveValue("Running ten minutes late, start without me.");
+  await area.fill("Something else entirely");
+  await page.keyboard.press("Escape");
+  await expect(area).toHaveCount(0);
+  await expect(page.getByText("Running ten minutes late, start without me.")).toBeVisible();
+  await expect(edit).toBeFocused();
+});
+
+test("dictate edit: preview names what saving teaches, save marks the row Edited", async ({ page, browserName }) => {
+  await open(page, "light", "/dictate");
+  await settle(page, "Running ten minutes late");
+  await page.getByRole("button", { name: /^Edit “Refactor the recorder/ }).click();
+  const area = page.getByRole("textbox", { name: "Edit dictation" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
+
+  await area.fill("Refactor the recorder so it writes chunks to disk every 30 seconds instead of holding the whole buffer.");
+  await expect(page.getByText("Saving teaches it")).toBeVisible();
+  await expect(page.locator("[data-screen='dictate'] [role='status']").filter({ hasText: "thirty → 30" })).toBeVisible();
+
+  // Cmd/Ctrl+Enter saves.
+  await area.press(browserName === "webkit" ? "Meta+Enter" : "Control+Enter");
+  await expect(area).toHaveCount(0);
+  await expect(page.getByText("Saved. Taught it thirty → 30", { exact: true })).toBeVisible();
+  await expect(page.getByText("Edited · taught it thirty → 30")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Edit “Refactor the recorder/ })).toBeFocused();
+});
+
+test("dictate edit: an empty text cannot be saved, a failed save keeps the editor open", async ({ page }) => {
+  await open(page, "light", "/dictate", "dictationEdit=error");
+  await settle(page, "Running ten minutes late");
+  await page.getByRole("button", { name: /^Edit “Running ten minutes late/ }).click();
+  const area = page.getByRole("textbox", { name: "Edit dictation" });
+  await area.fill("   ");
+  await expect(page.getByText("A dictation can't be empty. Delete it instead.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+
+  await area.fill("Running late");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Couldn't save it. Couldn't save the edit.")).toBeVisible();
+  await expect(area).toHaveValue("Running late");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Running ten minutes late, start without me.")).toBeVisible();
+});
+
+test("dictate edit: typing in the middle keeps the caret in place, even after the preview lands", async ({ page }) => {
+  await open(page, "light", "/dictate");
+  await settle(page, "Running ten minutes late");
+  await page.getByRole("button", { name: /^Edit “Refactor the recorder/ }).click();
+  const area = page.getByRole("textbox", { name: "Edit dictation" });
+  await expect(area).toBeFocused();
+
+  const text = "Refactor the recorder so it writes chunks to disk every thirty seconds instead of holding the whole buffer.";
+  const caret = () => area.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+  const at = text.indexOf("recorder") + 3;
+  await area.evaluate((el, pos) => (el as HTMLTextAreaElement).setSelectionRange(pos, pos), at);
+  await page.keyboard.type("XY");
+  expect(await caret()).toBe(at + 2);
+  await expect(area).toHaveValue(`${text.slice(0, at)}XY${text.slice(at)}`);
+
+  // The 250 ms preview resolves and rewrites the status line. It must not touch the text or the caret.
+  await expect(page.getByText("Saving teaches it")).toBeVisible();
+  expect(await caret()).toBe(at + 2);
+  await page.keyboard.type("Z");
+  expect(await caret()).toBe(at + 3);
+  await expect(area).toHaveValue(`${text.slice(0, at)}XYZ${text.slice(at)}`);
 });
 
 for (const theme of THEMES) {
