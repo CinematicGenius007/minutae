@@ -118,10 +118,14 @@ impl std::fmt::Debug for TranscribeOptions {
 
 impl TranscribeOptions {
     /// Builds an `initial_prompt` from the supplied active spellings.
+    ///
+    /// Filler words are removed first: a prompt that contains them teaches
+    /// Whisper to write fillers and invent text (arXiv:2503.06924), and they
+    /// can reach the vocabulary through learned spellings.
     pub fn with_vocabulary(mut self, words: &[String]) -> Self {
-        let words: Vec<&str> = words
+        let words: Vec<String> = words
             .iter()
-            .map(|w| w.trim())
+            .map(|w| without_fillers(w))
             .filter(|w| !w.is_empty())
             .collect();
         if !words.is_empty() {
@@ -129,6 +133,31 @@ impl TranscribeOptions {
         }
         self
     }
+}
+
+/// Hesitation sounds that must never appear in a Whisper prompt
+/// (arXiv:2503.06924). Compared after lowercasing and collapsing repeated
+/// letters, so "Ummm" and "hmmm" match too.
+const PROMPT_FILLERS: &[&str] = &["um", "uh", "uhm", "erm", "hm", "mhm"];
+
+fn is_filler(word: &str) -> bool {
+    let mut letters: Vec<char> = word
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    letters.dedup();
+    let collapsed: String = letters.into_iter().collect();
+    PROMPT_FILLERS.contains(&collapsed.as_str())
+}
+
+/// The entry with filler words dropped and whitespace collapsed.
+fn without_fillers(entry: &str) -> String {
+    entry
+        .split_whitespace()
+        .filter(|w| !is_filler(w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A speech-to-text engine. Implementations must be safe to share across threads.
@@ -194,6 +223,33 @@ mod tests {
             Some("Vocabulary: Minutae, Tauri.")
         );
         let o = TranscribeOptions::default().with_vocabulary(&[]);
+        assert!(o.initial_prompt.is_none());
+    }
+
+    /// ASR-25: fillers in the prompt cause invented text (arXiv:2503.06924).
+    #[test]
+    fn prompt_never_contains_fillers() {
+        let o = TranscribeOptions::default().with_vocabulary(&[
+            "um".into(),
+            "Uhh".into(),
+            "Minutae".into(),
+            "hmm, Tauri".into(),
+            "erm".into(),
+            "uh huh".into(),
+            "mhm".into(),
+            "Ummm Kubernetes".into(),
+            "drum".into(),
+            "Umami".into(),
+        ]);
+        let prompt = o.initial_prompt.expect("prompt");
+        assert_eq!(
+            prompt,
+            "Vocabulary: Minutae, Tauri, huh, Kubernetes, drum, Umami."
+        );
+        for word in prompt.split(|c: char| !c.is_alphanumeric()) {
+            assert!(!is_filler(word), "filler {word:?} in {prompt:?}");
+        }
+        let o = TranscribeOptions::default().with_vocabulary(&["um".into(), "uh".into()]);
         assert!(o.initial_prompt.is_none());
     }
 

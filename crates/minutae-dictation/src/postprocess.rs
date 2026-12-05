@@ -6,8 +6,9 @@
 //! tokens; a token that starts with `\n` is a line break produced by a spoken
 //! "new line" / "new paragraph" command.
 //!
-//! Order: normalize → fillers → false starts → repeats → spoken punctuation →
-//! vocabulary → finish (pronoun "I", sentence case, end punctuation).
+//! Order: normalize → fillers → false starts → self-corrections → repeats →
+//! spoken punctuation → vocabulary → finish (pronoun "I", sentence case, end
+//! punctuation).
 //! With `tidy = false` only normalize, spoken punctuation, vocabulary and
 //! spacing run, so the text stays as close to the transcript as possible.
 
@@ -101,6 +102,7 @@ fn process_prose(raw: &str, shape: &Shape, vocabulary: &[String]) -> String {
     if shape.tidy {
         tokens = remove_fillers(tokens);
         tokens = remove_false_starts(tokens);
+        tokens = repair_self_corrections(tokens);
         tokens = collapse_repeats(tokens);
     }
     tokens = apply_spoken_punctuation(tokens, shape, false);
@@ -320,18 +322,164 @@ fn remove_fillers(tokens: Vec<String>) -> Vec<String> {
 }
 
 /// Drops a cut-off word: "go to the sto- store" → "go to the store".
+///
+/// Only when the speaker restarts it: the cut word must begin one of the
+/// next three words ("sto- store", "I want-- I want"). A dash that sets off
+/// an aside ("the plan— which we agreed —is fine") is not a restart, so
+/// the word stays.
 fn remove_false_starts(tokens: Vec<String>) -> Vec<String> {
-    let count = tokens.len();
+    let restarted = |i: usize, t: &str| {
+        let (_, core, trail) = affixes(t);
+        if core.is_empty() || !(trail.ends_with('-') || trail.ends_with('\u{2014}')) {
+            return false;
+        }
+        let cut = core.to_lowercase();
+        tokens[i + 1..]
+            .iter()
+            .take_while(|t| !is_break(t))
+            .take(3)
+            .any(|next| key(next).starts_with(&cut))
+    };
+    let keep: Vec<bool> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, t)| !restarted(i, t))
+        .collect();
     tokens
         .into_iter()
-        .enumerate()
-        .filter(|(i, t)| {
-            let (_, core, trail) = affixes(t);
-            let cut = !core.is_empty() && (trail.ends_with('-') || trail.ends_with('\u{2014}'));
-            !(cut && i + 1 < count)
-        })
-        .map(|(_, t)| t)
+        .zip(keep)
+        .filter_map(|(t, keep)| keep.then_some(t))
         .collect()
+}
+
+/// Words that mark a spoken self-correction when set off by commas.
+const CORRECTION_MARKERS: &[&[&str]] = &[
+    &["no"],
+    &["sorry"],
+    &["actually"],
+    &["wait"],
+    &["i", "mean"],
+];
+
+/// Prepositions that anchor a repair: the replacement must start with the
+/// same one as the phrase it corrects ("to Pune, no, to Delhi"). Determiners
+/// are not enough ("the last book, no, the whole thing" is ambiguous), and
+/// "for" is left out because "for real" / "for sure" follow "no," so often.
+const CORRECTION_ANCHORS: &[&str] = &[
+    "to", "in", "at", "on", "from", "with", "by", "into", "onto", "near", "via", "until", "before",
+    "after", "under", "over", "between",
+];
+
+/// Fixed phrases that start with an anchor but are not a replacement:
+/// "on Monday, no, in fact…".
+const ANCHOR_IDIOMS: &[&[&str]] = &[
+    &["in", "fact"],
+    &["in", "general"],
+    &["in", "short"],
+    &["in", "case"],
+    &["in", "any", "case"],
+    &["at", "least"],
+    &["at", "all"],
+    &["at", "last"],
+    &["at", "first"],
+    &["by", "the", "way"],
+    &["to", "be"],
+    &["on", "second", "thought"],
+    &["on", "the", "other", "hand"],
+    &["after", "all"],
+    &["over", "and", "over"],
+];
+
+/// Longest corrected phrase, anchor included: "to the new office".
+const MAX_CORRECTED: usize = 4;
+
+/// Repairs a spoken self-correction, and only the narrow, unambiguous shape:
+/// `<anchor> a b, <marker>, <anchor> c d` → `<anchor> c d`, e.g.
+/// "to Pune, sorry, no, to Delhi" → "to Delhi".
+///
+/// All of these must hold, otherwise the text is left as said:
+/// - the marker ("no", "sorry", "actually", "wait", "I mean", at most two in
+///   a row) is set off by commas on both sides;
+/// - the word after the marker is a preposition from `CORRECTION_ANCHORS`;
+/// - the same preposition starts the phrase just before the marker, at most
+///   `MAX_CORRECTED` words back, with no punctuation inside that phrase;
+/// - the replacement is not an idiom such as "in fact" or "to be honest".
+///
+/// "No, I don't think so", "I'm sorry for the delay", "I mean it" and
+/// "in the last book, no, the whole thing" are untouched.
+fn repair_self_corrections(mut tokens: Vec<String>) -> Vec<String> {
+    let mut i = 0;
+    while i < tokens.len() {
+        match correction_at(&tokens, i) {
+            Some((start, end)) => {
+                tokens.drain(start..end);
+                i = start + 1;
+            }
+            None => i += 1,
+        }
+    }
+    tokens
+}
+
+/// If a marker starts at `at`, returns the span to delete: the corrected
+/// phrase plus the markers, up to the replacement's anchor.
+fn correction_at(tokens: &[String], at: usize) -> Option<(usize, usize)> {
+    // The phrase before the marker ends with a comma.
+    let before = tokens.get(at.checked_sub(1)?)?;
+    if is_break(before) || affixes(before).2 != "," {
+        return None;
+    }
+    // One or two markers, each closed by a comma.
+    let mut end = at;
+    for round in 0..2 {
+        match marker_len(tokens, end) {
+            Some(n) => end += n,
+            None if round == 0 => return None,
+            None => break,
+        }
+    }
+    // The replacement starts with an anchor and has a word after it.
+    let anchor = key(tokens.get(end)?);
+    if !CORRECTION_ANCHORS.contains(&anchor.as_str()) || is_idiom(&tokens[end..]) {
+        return None;
+    }
+    let next = tokens.get(end + 1)?;
+    if is_break(next) || key(next).is_empty() {
+        return None;
+    }
+    // The corrected phrase: same anchor, close by, no punctuation inside.
+    let last = at - 1;
+    let floor = at.saturating_sub(MAX_CORRECTED);
+    for start in (floor..last).rev() {
+        let t = &tokens[start];
+        if is_break(t) || !affixes(t).2.is_empty() || !affixes(t).0.is_empty() {
+            return None;
+        }
+        if key(t) == anchor {
+            return Some((start, end));
+        }
+    }
+    None
+}
+
+/// Length of a correction marker at `at` whose last word ends with a comma.
+fn marker_len(tokens: &[String], at: usize) -> Option<usize> {
+    CORRECTION_MARKERS.iter().find_map(|words| {
+        let window = tokens.get(at..at + words.len())?;
+        let (last, inner) = window.split_last()?;
+        let fits = window.iter().zip(words.iter()).all(|(t, w)| key(t) == *w)
+            && inner
+                .iter()
+                .all(|t| !is_break(t) && affixes(t).2.is_empty())
+            && affixes(last).2 == ",";
+        fits.then_some(words.len())
+    })
+}
+
+fn is_idiom(tokens: &[String]) -> bool {
+    ANCHOR_IDIOMS.iter().any(|idiom| {
+        tokens.len() >= idiom.len() && tokens.iter().zip(idiom.iter()).all(|(t, w)| key(t) == *w)
+    })
 }
 
 /// Collapses an immediate repeat of one to three words: "the the" → "the",
@@ -804,6 +952,127 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(tidy(input), expected, "input: {input:?}");
         }
+    }
+
+    /// ASR-24. Self-corrections are repaired only in the narrow mirrored
+    /// shape; every other use of the marker words is ordinary speech.
+    #[test]
+    fn self_corrections() {
+        let repaired = [
+            (
+                "book a flight to Pune, sorry, no, to Delhi",
+                "Book a flight to Delhi.",
+            ),
+            ("to Pune, sorry, no, to Delhi", "To Delhi."),
+            (
+                "the meeting is on Monday, no, on Tuesday",
+                "The meeting is on Tuesday.",
+            ),
+            ("send it to John, I mean, to Sarah", "Send it to Sarah."),
+            (
+                "let's meet at the cafe, wait, at the library",
+                "Let's meet at the library.",
+            ),
+            (
+                "I'll be there at five, actually, at six",
+                "I'll be there at six.",
+            ),
+            (
+                "we fly from Pune, no, from Mumbai tomorrow",
+                "We fly from Mumbai tomorrow.",
+            ),
+            (
+                "put it in the red box, sorry, in the blue box",
+                "Put it in the blue box.",
+            ),
+            (
+                "move it to the old folder, no, to the new folder",
+                "Move it to the new folder.",
+            ),
+            ("talk with Anna, wait, no, with Ravi", "Talk with Ravi."),
+            ("go to the sto- store", "Go to the store."),
+            ("I want-- I want to go", "I want to go."),
+        ];
+        let unchanged = [
+            (
+                "in the last book, no, the whole thing…",
+                "In the last book, no, the whole thing…",
+            ),
+            (
+                "in the last book— no, the whole thing",
+                "In the last book— no, the whole thing.",
+            ),
+            ("No, I don't think so.", "No, I don't think so."),
+            ("I'm sorry for the delay.", "I'm sorry for the delay."),
+            ("I mean it.", "I mean it."),
+            ("There is no way back.", "There is no way back."),
+            (
+                "Sorry, no, that's not right.",
+                "Sorry, no, that's not right.",
+            ),
+            (
+                "Actually, I think we should wait.",
+                "Actually, I think we should wait.",
+            ),
+            ("Wait, what did you say?", "Wait, what did you say?"),
+            (
+                "I went to the store, no, I didn't buy anything.",
+                "I went to the store, no, I didn't buy anything.",
+            ),
+            (
+                "We went to Rome, no, we went to Paris.",
+                "We went to Rome, no, we went to Paris.",
+            ),
+            (
+                "Talk to Sam, no matter what.",
+                "Talk to Sam, no matter what.",
+            ),
+            ("He said no, to be fair.", "He said no, to be fair."),
+            (
+                "It was on Monday, no, in fact it was Tuesday.",
+                "It was on Monday, no, in fact it was Tuesday.",
+            ),
+            (
+                "I did it for you, no, for real.",
+                "I did it for you, no, for real.",
+            ),
+            (
+                "Listen to me, no, listen to me!",
+                "Listen to me, no, listen to me!",
+            ),
+            (
+                "I'm at home, actually, at least for now.",
+                "I'm at home, actually, at least for now.",
+            ),
+            (
+                "I mean, to be honest, it works.",
+                "I mean, to be honest, it works.",
+            ),
+            (
+                "It's in the box, no, the bag.",
+                "It's in the box, no, the bag.",
+            ),
+            (
+                "Go to the big new shiny office, no, to home.",
+                "Go to the big new shiny office, no, to home.",
+            ),
+            ("Is it on, no, it's off.", "Is it on, no, it's off."),
+            ("I said no to them, sorry.", "I said no to them, sorry."),
+            (
+                "The plan— which we agreed on —is fine.",
+                "The plan— which we agreed on —is fine.",
+            ),
+            ("It was huge— really big.", "It was huge— really big."),
+        ];
+        assert!(repaired.len() + unchanged.len() >= 25);
+        for (input, expected) in repaired.iter().chain(unchanged.iter()) {
+            assert_eq!(tidy(input), *expected, "input: {input:?}");
+        }
+        // Untidy dictation never rewrites the words.
+        assert_eq!(
+            process("to Pune, sorry, no, to Delhi", false, &[]),
+            "to Pune, sorry, no, to Delhi"
+        );
     }
 
     #[test]

@@ -172,3 +172,31 @@ measured. Results are in `correction::tests::SIMILARITY_SET`:
 Decision: `MIN_SIMILARITY = 0.6`. It keeps every misrecognition and drops
 every swap. The starting value of 0.65 would have dropped "my sequel" →
 MySQL. The full detector table has 170 edit pairs and every one passes.
+
+### 2026-12-05 — narrow self-correction repair (ASR-24) and filler-free prompt (ASR-25)
+
+Text-only changes, measured with unit-test tables rather than audio. The ASR
+bench above runs with an empty vocabulary and is unchanged.
+
+**ASR-24.** Tidy dictation now repairs a spoken self-correction only in one
+mirrored shape: `<preposition> a b, <marker>, <same preposition> c d` becomes
+`<preposition> c d`. The markers are "no", "sorry", "actually", "wait" and
+"I mean", one or two in a row, each set off by commas. The corrected phrase is
+at most four words, starts with the same preposition and has no punctuation
+inside. Determiners do not anchor a repair, "for" is not an anchor, and idioms
+such as "in fact", "at least" and "to be" never count as a replacement. In
+every other case the text stays as said. "to Pune, sorry, no, to Delhi" →
+"to Delhi"; "in the last book, no, the whole thing…" is unchanged. The
+cut-off-word rule (`remove_false_starts`) is also narrower: a word ending in
+"-" or "—" is dropped only when one of the next three words starts with it
+("sto- store", "I want-- I want"). Before, "It was huge— really big" lost
+"huge". Test: `postprocess::tests::self_corrections` (12 repaired, 24 left
+alone).
+
+**ASR-25.** `TranscribeOptions::with_vocabulary` drops filler words (um, uh,
+uhm, erm, hm, mhm, with repeated letters collapsed) from every vocabulary
+entry before it builds the Whisper `initial_prompt`, following
+arXiv:2503.06924. Real words that contain those letters ("drum", "Umami")
+stay. The vocabulary is the only source of prompt text today; no prior
+transcript context goes into the prompt. Test:
+`tests::prompt_never_contains_fillers` in `crates/minutae-asr/src/lib.rs`.
