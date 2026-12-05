@@ -167,6 +167,12 @@ export function VocabularySection() {
         {name}
       </Button>
     );
+    // A person's name comes back while a speaker still has it, so it is turned off, not removed.
+    if (entry.source === "people") {
+      return entry.state === "muted"
+        ? [action("Turn on", () => void setState(entry, "active"))]
+        : [action("Turn off", () => void setState(entry, "muted"))];
+    }
     if (entry.state === "pending") return [action("Keep", () => void setState(entry, "active")), action("Remove", () => void remove(entry))];
     if (entry.state === "active") {
       return justChanged(entry, now) ? [action("Undo", () => void setState(entry, "pending"))] : [action("Remove", () => void remove(entry))];
