@@ -141,3 +141,34 @@ on those fixtures.
 
 These wall-clock timings include variation in machine load. All gated
 negatives returned before Whisper in under 1.6 ms per clip.
+
+### 2026-12-05 — fuzzy vocabulary guard (ASR-23) and correction similarity (DIC-22)
+
+Text-only changes, measured with unit-test tables rather than audio. Neither
+changes the ASR bench above, which runs with an empty vocabulary.
+
+**ASR-23.** `apply_vocabulary` now skips its fuzzy match when the heard words
+are common English (`crates/minutae-dictation/src/common_words.rs`). Exact and
+spacing matches are unchanged. The list is SCOWL 2020.12.07, size ≤ 35,
+english + american words (about 39,000 words with inflections), stored as
+15,905 base forms, with the inflections derived by stripping suffixes. The
+licence is permissive and only asks that the notice be kept, in
+`crates/minutae-dictation/data/SCOWL-LICENSE.txt`. Absent set: real words near
+a vocabulary term ("prism", "prisms", "options", "nation", "postures", "slick",
+"post hogs"). None are rewritten now. Before the guard, "prisms", "postures",
+"slick", "nation" and "post hogs" were rewritten. Present set: misheard names
+that are not English words ("kubernetis", "minutiae", "postgress", "githubb").
+All are still fixed. Test: `postprocess::tests::vocabulary_leaves_real_words_alone`.
+
+**DIC-22 similarity floor.** Similarity is `1 − edit distance / longer length`
+on lowercase letters and digits. Only pairs that pass every other rule are
+measured. Results are in `correction::tests::SIMILARITY_SET`:
+
+| Set | n | Range |
+|---|---:|---|
+| Misrecognitions to learn | 20 | 0.625 ("my sequel" → MySQL) – 0.923 |
+| Name swaps to ignore | 12 | 0.000 – 0.538 ("cooper netties" → Kubernetes); next highest 0.500 (Supabase → Firebase) |
+
+Decision: `MIN_SIMILARITY = 0.6`. It keeps every misrecognition and drops
+every swap. The starting value of 0.65 would have dropped "my sequel" →
+MySQL. The full detector table has 170 edit pairs and every one passes.
