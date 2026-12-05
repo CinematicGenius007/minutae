@@ -123,3 +123,12 @@
 @media (forced-colors: active) {
   .field:focus-within { outline-color: Highlight; border-color: Highlight; }
 }
+
+/* Recent rows show the first line of a takeaway or dictation, never a wall of text. */
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  overflow: hidden;
+}

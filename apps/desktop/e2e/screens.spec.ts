@@ -99,7 +99,19 @@ const SHOTS: Shot[] = [
       await expect(page.getByRole("dialog", { name: "Delete all dictations?" })).toBeVisible();
     },
   },
-  { name: "library", route: "/library" },
+  { name: "library", route: "/library", ready: "Q2 Design Sync" },
+  {
+    name: "library-recents-dictations",
+    route: "/library",
+    ready: "Q2 Design Sync",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Dictations", exact: true }).click();
+      await expect(page.getByText("Q2 Design Sync")).toHaveCount(0);
+      await expect(page.getByText("Dictation in Mail")).toBeVisible();
+    },
+  },
+  { name: "library-recents-error", route: "/library", query: "dictations=error", ready: "Couldn't load your recent items." },
+  { name: "library-empty", route: "/library", query: "state=empty", ready: "Search every meeting and dictation." },
   {
     name: "library-answer",
     // Route params live inside the hash: #/library?q=…
@@ -432,6 +444,8 @@ const A11Y_ROUTES: [string, string, string?][] = [
   ["dictate-empty", "/dictate", "state=empty"],
   ["dictate-error", "/dictate", "dictations=error"],
   ["library", "/library?q=launch"],
+  ["library-recents", "/library"],
+  ["library-recents-error", "/library", "dictations=error"],
   ["settings-general", "/settings/general"],
   ["settings-transcription", "/settings/transcription"],
   ["settings-summaries", "/settings/summaries"],
@@ -608,6 +622,54 @@ test("dictation shortcut recorder rejects a bare key and a duplicate, inline", a
   await page.keyboard.press("Control+Shift+KeyD");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(cap).not.toHaveText(before ?? "");
+});
+
+test("library shows recent meetings and dictations before anything is typed", async ({ page }) => {
+  await page.goto(url("/library"));
+  await settle(page, "Q2 Design Sync");
+  const recent = page.locator('section[aria-labelledby="recent-label"]');
+  const rows = recent.getByRole("listitem");
+  // Newest first across both kinds, capped at 20.
+  const metas = await recent.locator("button").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+  expect(metas.length).toBeGreaterThan(0);
+  expect(metas.length).toBeLessThanOrEqual(20);
+  expect(metas.some((t) => t.includes("Meeting"))).toBe(true);
+  expect(metas.some((t) => t.includes("Dictation"))).toBe(true);
+  await expect(page.getByText("Search every meeting and dictation.")).toHaveCount(0);
+
+  // Chips filter the recents.
+  await page.getByRole("button", { name: "Meetings", exact: true }).click();
+  await expect(rows.filter({ hasText: /Dictation in/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Action items", exact: true }).click();
+  await expect(page.getByText("Search your action items.")).toBeVisible();
+  await expect(recent).toHaveCount(0);
+
+  // Typing swaps recents for search hits; clearing brings them back.
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  const input = page.getByRole("searchbox", { name: "Search or ask" });
+  await input.fill("launch");
+  await expect(page.locator('section[aria-labelledby="sources-label"]')).toBeVisible();
+  await expect(recent).toHaveCount(0);
+  await input.press("Escape");
+  await expect(recent).toBeVisible();
+
+  // A meeting row opens the meeting; a dictation row opens Dictate.
+  await rows.filter({ hasText: "Q2 Design Sync" }).getByRole("button").click();
+  await expect(page).toHaveURL(/#\/meetings\/[0-9a-f-]+$/);
+  await page.goBack();
+  await rows.filter({ hasText: "Dictation in Mail" }).getByRole("button").click();
+  await expect(page).toHaveURL(/#\/dictate$/);
+});
+
+test("library recents: loading, then a dictation failure only blocks chips that need dictations", async ({ page }) => {
+  await page.goto(url("/library", "dictations=loading"));
+  await expect(page.getByRole("status").filter({ hasText: "Loading recent items…" })).toBeVisible();
+
+  await page.goto(url("/library", "dictations=error"));
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't load your recent items." })).toBeVisible();
+  await page.getByRole("button", { name: "Meetings", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("Q2 Design Sync").first()).toBeVisible();
 });
 
 test("library ask: only the latest question's answer shows", async ({ page }) => {

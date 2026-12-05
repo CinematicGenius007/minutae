@@ -14,7 +14,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch } from "wouter";
 import { api } from "../../lib/api";
-import type { Answer, SearchHit, SearchKind } from "../../lib/types";
+import type { Answer, Dictation, MeetingListItem, SearchHit, SearchKind } from "../../lib/types";
 import { errorText, FOCUS_SEARCH_EVENT, useDebounced, useLoad } from "../../hooks";
 import p from "../settings/shared/page.module.css";
 import s from "./library.module.css";
@@ -67,11 +67,49 @@ function Highlighted({ text, ranges }: { text: string; ranges: [number, number][
   return <>{parts}</>;
 }
 
-function hitWhen(h: SearchHit): string {
-  if (h.atMs != null && h.kind !== "dictation") return formatDuration(h.atMs);
-  const d = new Date(h.date);
+/** "11:02" today, else "Wed 11:02" / "20 Nov 11:02". */
+function whenLabel(iso: string): string {
+  const d = new Date(iso);
   const rel = formatRelativeDate(d);
   return /^\d/.test(rel) && rel.includes(":") ? rel : `${rel} ${formatClock(d)}`;
+}
+
+function hitWhen(h: SearchHit): string {
+  if (h.atMs != null && h.kind !== "dictation") return formatDuration(h.atMs);
+  return whenLabel(h.date);
+}
+
+/** How many recent rows the Library shows before anything is typed. */
+const RECENT_LIMIT = 20;
+
+/** One row in the recents list: a meeting or a dictation, newest first. */
+interface Recent {
+  key: string;
+  kind: "meeting" | "dictation";
+  id: string;
+  title: string;
+  /** Meeting takeaway or the dictated text; null when there is nothing to show yet. */
+  text: string | null;
+  at: string;
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: string };
+const settle = <T,>(p: Promise<T>): Promise<Settled<T>> =>
+  p.then((value) => ({ ok: true as const, value })).catch((e) => ({ ok: false as const, error: errorText(e) }));
+
+function meetingRecent(m: MeetingListItem): Recent {
+  return { key: `m-${m.id}`, kind: "meeting", id: m.id, title: m.title, text: m.takeaway, at: m.startedAt };
+}
+
+function dictationRecent(d: Dictation): Recent {
+  return {
+    key: `d-${d.id}`,
+    kind: "dictation",
+    id: d.id,
+    title: d.targetApp ? `Dictation in ${d.targetApp}` : "Dictation",
+    text: d.text.trim() || null,
+    at: d.createdAt,
+  };
 }
 
 function isOnDevice(provider: string): boolean {
@@ -91,10 +129,14 @@ export default function LibraryScreen() {
   const [retry, setRetry] = useState(0);
   const debounced = useDebounced(query.trim(), 180);
 
-  // Header counts (best effort; hidden if either call fails).
-  const [counts] = useLoad(async () => {
-    const [groups, dictations] = await Promise.all([api.listMeetings(1000), api.listDictations(1000)]);
-    return { meetings: groups.reduce((n, g) => n + g.items.length, 0), dictations: dictations.length };
+  // Meetings and dictations feed the header counts and the recents list. Each call settles on
+  // its own, so a broken dictation history still lets the Meetings chip show recent meetings.
+  const [library, reloadLibrary] = useLoad(async () => {
+    const [meetings, dictations] = await Promise.all([
+      settle(api.listMeetings(1000).then((groups) => groups.flatMap((g) => g.items))),
+      settle(api.listDictations(1000)),
+    ]);
+    return { meetings, dictations };
   });
 
   // Autofocus when opened with ?focus=1 (⌘K from anywhere); ?q= prefills.
@@ -165,20 +207,41 @@ export default function LibraryScreen() {
   const sources = ask.status === "done" && ask.answer.sources.length > 0 && !hits?.length ? ask.answer.sources : hits;
   const showAnswer = ask.status !== "idle";
 
+  // Header counts (best effort; hidden if either call fails).
   const overline = useMemo(() => {
     const local = `all ${localPhrase(platform)}`;
-    if (!counts.data) return local;
-    const m = counts.data.meetings;
-    const d = counts.data.dictations;
+    const meetings = library.data?.meetings;
+    const dictations = library.data?.dictations;
+    if (!meetings?.ok || !dictations?.ok) return local;
+    const m = meetings.value.length;
+    const d = dictations.value.length;
     return `${m.toLocaleString()} ${m === 1 ? "meeting" : "meetings"} · ${d.toLocaleString()} ${d === 1 ? "dictation" : "dictations"} · ${local}`;
-  }, [counts.data, platform]);
+  }, [library.data, platform]);
+
+  // Before anything is typed: the newest meetings and dictations for the selected chip.
+  const recents = useMemo((): { status: "loading" } | { status: "error"; message: string } | { status: "ready"; rows: Recent[]; total: number } => {
+    if (!library.data) return { status: "loading" };
+    const { meetings, dictations } = library.data;
+    const wantMeetings = kind === "all" || kind === "meetings";
+    const wantDictations = kind === "all" || kind === "dictations";
+    const failed = (wantMeetings && !meetings.ok && meetings.error) || (wantDictations && !dictations.ok && dictations.error);
+    if (failed) return { status: "error", message: failed };
+    const rows = [
+      ...(wantMeetings && meetings.ok ? meetings.value.map(meetingRecent) : []),
+      ...(wantDictations && dictations.ok ? dictations.value.map(dictationRecent) : []),
+    ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    const total = (meetings.ok ? meetings.value.length : 0) + (dictations.ok ? dictations.value.length : 0);
+    return { status: "ready", rows: rows.slice(0, RECENT_LIMIT), total };
+  }, [library.data, kind]);
+
+  const openRecent = (r: Recent) => navigate(r.kind === "meeting" ? `/meetings/${r.id}` : "/dictate");
 
   return (
     <section
       className={cx(p.page, p.noToolbar)}
       aria-labelledby="library-title"
       data-screen="library"
-      data-ready={String(counts.status !== "loading" && debounced === query.trim() && search.status !== "searching" && ask.status !== "asking")}
+      data-ready={String(library.status !== "loading" && debounced === query.trim() && search.status !== "searching" && ask.status !== "asking")}
     >
       <div className={cx(p.inner, s.stack)}>
         <header className={s.header}>
@@ -232,9 +295,11 @@ export default function LibraryScreen() {
         </div>
 
         {!query.trim() && !showAnswer ? (
-          <EmptyState
-            title="Search every meeting and dictation."
-            description="Type to find what was said. Press ⏎ to ask a question in plain words; the answer cites its sources."
+          <RecentList
+            recents={recents}
+            kind={kind}
+            onOpen={openRecent}
+            onRetry={() => void reloadLibrary()}
           />
         ) : (
           <div className={cx(s.results, !showAnswer && s.resultsSingle)}>
@@ -310,6 +375,77 @@ export default function LibraryScreen() {
           </div>
         )}
       </div>
+    </section>
+  );
+}
+
+const SEARCH_HINT = "Type to find what was said. Press ⏎ to ask a question in plain words; the answer cites its sources.";
+
+const EMPTY_FOR_KIND: Record<Exclude<SearchKind, "all" | "actionItems">, string> = {
+  meetings: "No meetings yet.",
+  dictations: "No dictations yet.",
+};
+
+/** What the Library shows before anything is typed. */
+function RecentList({
+  recents,
+  kind,
+  onOpen,
+  onRetry,
+}: {
+  recents: { status: "loading" } | { status: "error"; message: string } | { status: "ready"; rows: Recent[]; total: number };
+  kind: SearchKind;
+  onOpen: (r: Recent) => void;
+  onRetry: () => void;
+}) {
+  // Action items have no "recent" list of their own; searching is the way in.
+  if (kind === "actionItems") {
+    return <EmptyState title="Search your action items." description="Type to find a task, an owner or a due date. Press ⏎ to ask about them." />;
+  }
+  if (recents.status === "ready" && recents.total === 0) {
+    return <EmptyState title="Search every meeting and dictation." description={SEARCH_HINT} />;
+  }
+  if (recents.status === "ready" && recents.rows.length === 0) {
+    return <EmptyState title={EMPTY_FOR_KIND[kind === "meetings" ? "meetings" : "dictations"]} description="Try All, or type to search." />;
+  }
+  return (
+    <section className={s.sources} aria-labelledby="recent-label" aria-busy={recents.status === "loading"}>
+      <GroupLabel id="recent-label" as="h2" count={recents.status === "ready" ? recents.rows.length : undefined}>
+        Recent
+      </GroupLabel>
+      {recents.status === "loading" ? (
+        <div className={p.loading} role="status" aria-live="polite">
+          <Spinner /> Loading recent items…
+        </div>
+      ) : recents.status === "error" ? (
+        <div role="alert">
+          <EmptyState
+            title="Couldn't load your recent items."
+            description={recents.message}
+            action={
+              <Button variant="secondary" onClick={onRetry}>
+                Try again
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <ul>
+          {recents.rows.map((r) => (
+            <li key={r.key}>
+              <button type="button" className={s.hit} onClick={() => onOpen(r)}>
+                <span className={s.hitHead}>
+                  <span className={s.hitTitle}>{r.title}</span>
+                  <span className={s.hitMeta}>
+                    {KIND_LABEL[r.kind]} · {whenLabel(r.at)}
+                  </span>
+                </span>
+                {r.text ? <span className={cx(s.snippet, s.clamp)}>{r.text}</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
