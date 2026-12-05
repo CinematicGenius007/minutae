@@ -11,6 +11,7 @@
 //! With `tidy = false` only normalize, spoken punctuation, vocabulary and
 //! spacing run, so the text stays as close to the transcript as possible.
 
+use crate::common_words::is_common_word;
 use crate::shapes::{Capitals, LineBreaks, Shape, ShapePreset};
 
 /// Hesitation sounds that are never meaningful in dictated text.
@@ -183,7 +184,7 @@ fn is_break(token: &str) -> bool {
 /// Splits a token into leading punctuation, the word, and trailing punctuation.
 /// The word runs from the first to the last alphanumeric character, so inner
 /// apostrophes and hyphens ("don't", "i.e") stay in it.
-fn affixes(token: &str) -> (&str, &str, &str) {
+pub(crate) fn affixes(token: &str) -> (&str, &str, &str) {
     let Some(start) = token
         .char_indices()
         .find(|(_, c)| c.is_alphanumeric())
@@ -205,7 +206,7 @@ fn key(token: &str) -> String {
 }
 
 /// Lowercase alphanumerics only: "Swift-UI" and "swift ui" both become "swiftui".
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -542,7 +543,7 @@ fn lay_out_list(tokens: &mut Vec<String>) -> bool {
 }
 
 /// Character-level edit distance.
-fn levenshtein(a: &[char], b: &[char]) -> usize {
+pub(crate) fn levenshtein(a: &[char], b: &[char]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.iter().enumerate() {
         let mut diagonal = row[0];
@@ -564,7 +565,7 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
 /// Conservative on purpose: both at least 5 characters, same first letter,
 /// at most 2 edits, at least 80 % similar, and the heard word is not shorter
 /// than the term (so "minute" never becomes "Minutae", but "minutiae" does).
-fn fuzzy_score(heard: &str, term: &str) -> Option<f32> {
+pub(crate) fn fuzzy_score(heard: &str, term: &str) -> Option<f32> {
     let (h, t): (Vec<char>, Vec<char>) = (heard.chars().collect(), term.chars().collect());
     if h.len() < 5 || t.len() < 5 || h[0] != t[0] || h.len() < t.len() || h.len() > t.len() + 2 {
         return None;
@@ -577,6 +578,10 @@ fn fuzzy_score(heard: &str, term: &str) -> Option<f32> {
 /// Rewrites words that match a vocabulary term, case-insensitively and across
 /// spacing ("swift ui" → "SwiftUI"), or as a close misspelling ("minutiae" →
 /// "Minutae"). Exact matches beat fuzzy ones; longer spans beat shorter ones.
+///
+/// Fuzzy matching is skipped when the heard words are ordinary English
+/// ([`is_common_word`]): "prisms" stays "prisms" even with "Prisma" in the
+/// vocabulary, while "kubernetis" still becomes "Kubernetes" (ASR-23).
 fn apply_vocabulary(tokens: Vec<String>, vocabulary: &[String]) -> Vec<String> {
     let terms: Vec<(&str, String, usize)> = vocabulary
         .iter()
@@ -619,10 +624,15 @@ fn apply_vocabulary(tokens: Vec<String>, vocabulary: &[String]) -> Vec<String> {
                 .iter()
                 .map(|t| squash(possessive_stem(affixes(t).1)))
                 .collect();
+            let real_words = is_common_word(&heard)
+                || window
+                    .iter()
+                    .all(|t| is_common_word(possessive_stem(affixes(t).1)));
             for (term, squashed, words) in &terms {
                 if heard == *squashed {
                     exact = exact.or(Some((width, *term)));
                 } else if width <= words + 1
+                    && !real_words
                     && let Some(score) = fuzzy_score(&heard, squashed)
                     && fuzzy.is_none_or(|(best, _, _)| score > best)
                 {
@@ -868,6 +878,49 @@ mod tests {
             ("runs in github actions", "Runs in GitHub Actions."),
             ("minutae's summary", "Minutae's summary."),
             ("swift, ui", "Swift, ui."),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(vocab(input, &terms), expected, "input: {input:?}");
+        }
+    }
+
+    /// ASR-23: fuzzy matching must not turn real words into vocabulary names,
+    /// while exact, spacing and misspelt-name matches keep working.
+    #[test]
+    fn vocabulary_leaves_real_words_alone() {
+        let terms = [
+            "Prisma",
+            "Notion",
+            "Postgres",
+            "Slack",
+            "PostHog",
+            "Kubernetes",
+            "Minutae",
+            "GitHub",
+        ];
+        let cases = [
+            // Real words near a term stay as spoken.
+            ("look through the prism", "Look through the prism."),
+            ("cut the prisms in half", "Cut the prisms in half."),
+            ("that is one option", "That is one option."),
+            ("pick any of the options", "Pick any of the options."),
+            ("the whole nation watched", "The whole nation watched."),
+            ("good postures matter", "Good postures matter."),
+            ("a slick demo", "A slick demo."),
+            ("the motions passed", "The motions passed."),
+            ("post hogs at the fair", "Post hogs at the fair."),
+            ("wait a minute please", "Wait a minute please."),
+            // Exact and spacing matches still apply, even for real words.
+            ("ask in slack", "Ask in Slack."),
+            ("write it in notion", "Write it in Notion."),
+            ("query prisma directly", "Query Prisma directly."),
+            ("we track it in post hog", "We track it in PostHog."),
+            ("open posthog's dashboard", "Open PostHog's dashboard."),
+            // Misheard names that are not English words are still fixed.
+            ("deploy to kubernetis", "Deploy to Kubernetes."),
+            ("open minutiae now", "Open Minutae now."),
+            ("run postgress locally", "Run Postgres locally."),
+            ("push to githubb", "Push to GitHub."),
         ];
         for (input, expected) in cases {
             assert_eq!(vocab(input, &terms), expected, "input: {input:?}");

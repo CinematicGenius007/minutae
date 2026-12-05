@@ -8,6 +8,8 @@
 //!   portal (Wayland), with hold → toggle fallback when releases never arrive.
 //! - [`postprocess`]: pure text cleanup (fillers, repeats, spoken punctuation,
 //!   vocabulary, capitalisation).
+//! - [`correction`]: learns lexicon candidates from the user's edits of
+//!   inserted text; [`common_words`] keeps ordinary English out of both.
 //! - [`Inserter`] / [`SystemInserter`]: clipboard + simulated paste per OS,
 //!   with copy-only fallbacks.
 //! - [`AudioSource`] / [`SpeechToText`]: seams the app fills with the real
@@ -15,7 +17,9 @@
 //!
 //! See docs/CROSS-PLATFORM.md §3 for the per-OS limits.
 
+pub mod common_words;
 pub mod controller;
+pub mod correction;
 pub mod fakes;
 pub mod insert;
 pub mod platform;
@@ -24,10 +28,12 @@ pub mod shapes;
 pub mod shortcuts;
 pub mod source;
 
+pub use common_words::is_common_word;
 pub use controller::{
     DictationConfig, DictationController, DictationDeps, DictationEvent, DictationState,
     FinishedDictation, HudFixAction, HudState, QUICK_PRESETS,
 };
+pub use correction::{CorrectionCandidate, CorrectionKind, detect_corrections};
 pub use insert::{CopyReason, InsertOutcome, Inserter, InsertionControl, SystemInserter};
 pub use platform::{
     InsertionSupport, SessionKind, accessibility_trusted, frontmost_app_name, insertion_support,

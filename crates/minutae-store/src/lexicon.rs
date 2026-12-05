@@ -89,6 +89,39 @@ fn scope_key(scope: &str) -> String {
     executable_stem(scope.trim()).to_ascii_lowercase()
 }
 
+/// Trims the identity fields and checks they fit the entry's kind.
+fn validate<'a>(
+    kind: LexiconKind,
+    phrase: &'a str,
+    heard: Option<&'a str>,
+    app_scope: Option<&str>,
+) -> Result<(&'a str, Option<&'a str>, Option<String>)> {
+    let phrase = phrase.trim();
+    let heard = heard.map(str::trim);
+    let scope = app_scope.map(scope_key);
+    if phrase.is_empty() {
+        return Err(StoreError::Invalid("Enter a lexicon phrase.".into()));
+    }
+    match (kind, heard) {
+        (LexiconKind::Spelling, None) => {}
+        (LexiconKind::Replacement, Some(text)) if !text.is_empty() => {}
+        (LexiconKind::Spelling, Some(_)) => {
+            return Err(StoreError::Invalid(
+                "Only replacements have a heard phrase.".into(),
+            ));
+        }
+        (LexiconKind::Replacement, _) => {
+            return Err(StoreError::Invalid("Enter the phrase to replace.".into()));
+        }
+    }
+    if scope.as_deref() == Some("") {
+        return Err(StoreError::Invalid(
+            "Enter an app identifier or omit the app scope.".into(),
+        ));
+    }
+    Ok((phrase, heard, scope))
+}
+
 impl Store {
     pub fn list_lexicon(&self, filters: &LexiconFilters) -> Result<Vec<LexiconEntry>> {
         self.query_lexicon(filters, filters.app_scope.is_some())
@@ -123,29 +156,12 @@ impl Store {
 
     /// Upsert by (kind, phrase, heard, app_scope), preserving ID and usage history.
     pub fn upsert_lexicon_entry(&self, input: &LexiconInput) -> Result<LexiconEntry> {
-        let phrase = input.phrase.trim();
-        let heard = input.heard.as_deref().map(str::trim);
-        let scope = input.app_scope.as_deref().map(scope_key);
-        if phrase.is_empty() {
-            return Err(StoreError::Invalid("Enter a lexicon phrase.".into()));
-        }
-        match (input.kind, heard) {
-            (LexiconKind::Spelling, None) => {}
-            (LexiconKind::Replacement, Some(text)) if !text.is_empty() => {}
-            (LexiconKind::Spelling, Some(_)) => {
-                return Err(StoreError::Invalid(
-                    "Only replacements have a heard phrase.".into(),
-                ));
-            }
-            (LexiconKind::Replacement, _) => {
-                return Err(StoreError::Invalid("Enter the phrase to replace.".into()));
-            }
-        }
-        if scope.as_deref() == Some("") {
-            return Err(StoreError::Invalid(
-                "Enter an app identifier or omit the app scope.".into(),
-            ));
-        }
+        let (phrase, heard, scope) = validate(
+            input.kind,
+            &input.phrase,
+            input.heard.as_deref(),
+            input.app_scope.as_deref(),
+        )?;
         self.write(|c| {
             Ok(c.query_row(
                 &format!(
@@ -159,6 +175,38 @@ impl Store {
                 params![
                     Uuid::new_v4().to_string(), phrase, enum_str(&input.kind), heard,
                     enum_str(&input.source), enum_str(&input.state), input.evidence_count,
+                    now_ms(), scope,
+                ],
+                entry,
+            )?)
+        })
+    }
+
+    /// Records one sighting of a correction learned from a user's edit
+    /// (DIC-22). A new entry starts as `source = learned, state = pending`
+    /// with one piece of evidence. A repeat adds one to `evidence_count` and
+    /// keeps the entry's source, state and usage, so a user's own entry or a
+    /// muted one is never turned back into a pending learned entry.
+    pub fn record_learned_candidate(
+        &self,
+        kind: LexiconKind,
+        phrase: &str,
+        heard: Option<&str>,
+        app_scope: Option<&str>,
+    ) -> Result<LexiconEntry> {
+        let (phrase, heard, scope) = validate(kind, phrase, heard, app_scope)?;
+        self.write(|c| {
+            Ok(c.query_row(
+                &format!(
+                    "INSERT INTO lexicon (id, phrase, kind, heard, source, state, evidence_count, created_at, app_scope)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)
+                     ON CONFLICT(kind, phrase, coalesce(heard, ''), coalesce(app_scope, ''))
+                     DO UPDATE SET evidence_count = lexicon.evidence_count + 1
+                     RETURNING {COLUMNS}"
+                ),
+                params![
+                    Uuid::new_v4().to_string(), phrase, enum_str(&kind), heard,
+                    enum_str(&LexiconSource::Learned), enum_str(&LexiconState::Pending),
                     now_ms(), scope,
                 ],
                 entry,
@@ -337,6 +385,90 @@ mod tests {
                 .len(),
             4
         );
+    }
+
+    #[test]
+    fn learned_candidates_start_pending_and_count_evidence() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .record_learned_candidate(LexiconKind::Spelling, " PostHog ", None, None)
+            .unwrap();
+        assert_eq!(first.phrase, "PostHog");
+        assert_eq!(first.source, LexiconSource::Learned);
+        assert_eq!(first.state, LexiconState::Pending);
+        assert_eq!(first.evidence_count, 1);
+
+        let again = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.created_at, first.created_at);
+        assert_eq!(again.evidence_count, 2);
+        assert!(store.active_spellings(None).unwrap().is_empty());
+
+        // Replacements are keyed by heard form and app scope too.
+        let replacement = store
+            .record_learned_candidate(
+                LexiconKind::Replacement,
+                "Ollama",
+                Some("olama"),
+                Some("Notepad.exe"),
+            )
+            .unwrap();
+        assert_eq!(replacement.heard.as_deref(), Some("olama"));
+        assert_eq!(replacement.app_scope.as_deref(), Some("notepad"));
+        let elsewhere = store
+            .record_learned_candidate(LexiconKind::Replacement, "Ollama", Some("olama"), None)
+            .unwrap();
+        assert_ne!(elsewhere.id, replacement.id);
+        assert_eq!(
+            store
+                .record_learned_candidate(
+                    LexiconKind::Replacement,
+                    "Ollama",
+                    Some("olama"),
+                    Some("notepad")
+                )
+                .unwrap()
+                .evidence_count,
+            2
+        );
+
+        // A user's own entry keeps its source and state; muted stays muted.
+        let user = store.upsert_lexicon_entry(&spelling("Kubernetes")).unwrap();
+        let seen = store
+            .record_learned_candidate(LexiconKind::Spelling, "Kubernetes", None, None)
+            .unwrap();
+        assert_eq!(seen.id, user.id);
+        assert_eq!(seen.source, LexiconSource::User);
+        assert_eq!(seen.state, LexiconState::Active);
+        assert_eq!(seen.evidence_count, 1);
+        store
+            .set_lexicon_state(first.id, LexiconState::Muted)
+            .unwrap();
+        let muted = store
+            .record_learned_candidate(LexiconKind::Spelling, "PostHog", None, None)
+            .unwrap();
+        assert_eq!(muted.state, LexiconState::Muted);
+        assert_eq!(muted.evidence_count, 3);
+
+        assert!(matches!(
+            store.record_learned_candidate(
+                LexiconKind::Spelling,
+                "PostHog",
+                Some("post hog"),
+                None
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            store.record_learned_candidate(LexiconKind::Replacement, "Ollama", None, None),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            store.record_learned_candidate(LexiconKind::Spelling, "  ", None, None),
+            Err(StoreError::Invalid(_))
+        ));
     }
 
     #[test]
