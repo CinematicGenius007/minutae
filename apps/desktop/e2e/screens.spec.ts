@@ -301,6 +301,23 @@ test("⌘K on Dictate opens Library search", async ({ page, browserName }) => {
   await expect(page.getByRole("searchbox").first()).toBeFocused();
 });
 
+test("adds and removes a word in Dictation settings", async ({ page }) => {
+  await open(page, "light", "/settings/dictation", "lexicon=empty");
+  await expect(page.getByText("No words yet.", { exact: false })).toBeVisible();
+  const field = page.getByRole("textbox", { name: "Add a word" });
+  await field.fill("CoreAudio");
+  await field.press("Enter");
+  const remove = page.getByRole("button", { name: "Remove CoreAudio" });
+  await expect(remove).toBeVisible();
+
+  await field.fill("coreaudio");
+  await field.press("Enter");
+  await expect(field).toHaveValue("");
+  await expect(remove).toHaveCount(1);
+  await remove.click();
+  await expect(page.getByText("No words yet.", { exact: false })).toBeVisible();
+});
+
 test("cancel and Escape keep dictation retention and return focus to the select", async ({ page }) => {
   await open(page, "light", "/settings/dictation", "oldDictations");
   await chooseRetention(page, "7 days");
@@ -474,7 +491,7 @@ test("record: pill → live → pause / resume → mark moment → stop lands on
   await settle(page);
   await page.getByRole("button", { name: /^Record/ }).first().click();
   await expect(page).toHaveURL(/#\/live$/);
-  await expect(page.getByText("On air", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Recording" }).getByText("On air", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Pause" }).click();
   await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();

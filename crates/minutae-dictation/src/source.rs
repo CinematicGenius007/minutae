@@ -30,6 +30,12 @@ pub trait AudioSource: Send + Sync {
     fn levels(&self) -> watch::Receiver<f32>;
 }
 
+/// Active spellings used by both the speech decoder and text cleanup.
+#[async_trait]
+pub trait SpellingSource: Send + Sync {
+    async fn active_spellings(&self, app_scope: Option<&str>) -> anyhow::Result<Vec<String>>;
+}
+
 /// Speech-to-text for a short clip. Heavy work should run off the async
 /// executor (e.g. `spawn_blocking`) inside the implementation.
 #[async_trait]

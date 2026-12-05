@@ -181,7 +181,7 @@ default. A quick switch applies to the current dictation only. History keeps the
 | `save_dictation_app_rule(rule)` / `remove_dictation_app_rule(matcher)` | Upsert or remove by app matcher. Returns `AppSettings` and emits `settings://changed`. |
 | `list_dictation_apps` | `DictationApp[]` with matcher, display name and nullable suggested preset. Combines history with running macOS apps, visible Windows apps or X11 window classes when EWMH and `xprop` are available. Wayland supplies no foreground app metadata. |
 | `set_dictation_shape_edits(preset, edits)` | Save per-preset capitalization and single-line final-period settings. Pass null for Reset shape. Verbatim and Code & commit ignore both edits to protect identifiers, including edits already saved or supplied to Preview. |
-| `preview_dictation_shape(sample, preset, edits)` | Runs the Rust rules and current vocabulary. Omit edits or pass null to use saved edits. Pass an object for a draft (empty object for factory rules). |
+| `preview_dictation_shape(sample, preset, edits)` | Runs the Rust rules with active global spellings. Omit edits or pass null to use saved edits. Pass an object for a draft (empty object for factory rules). |
 | `get_dictation_hud` / `dictation://hud` | Snapshot and event stream, both `HudState`. Listening has the app label and preset. `shortcutPresets` lists successful temporary bindings for the current modifier combination and can be empty. Use `quickPresets` for the digit order (Verbatim, Chat message, Email, Notes and lists, Code & commit). |
 | `switch_dictation_shape(preset)` | Switch to a quick preset during listening. Option/Alt+1–5 is registered only during listening on native shortcut backends. While the dictation hotkey is down, its modifiers are part of the combination. |
 | `set_dictation_hud_interaction(hovered, focused)` | Set pointer-hover and keyboard-focus-within state together. Either pauses the remaining six-second timer for Inserted and Copied. Error has no timer. Idle, Listening and Processing reset it. No current control calls it, and Inserted and Copied receive no pointer events. |
@@ -246,6 +246,30 @@ Browser fixtures use `?state=listening|processing|inserted|inserted-no-undo|copi
 `copied-secure`, `error-transcription`, `error-retry` and `error-insertion`. Browser
 previews simulate the shape editor's design sample. The native Rust command processes
 arbitrary samples.
+
+## Lexicon
+
+| Command | Contract |
+|---|---|
+| `list_lexicon(filters?)` | Returns `LexiconEntry[]` in insertion order. Filter by any combination of `kind`, `source`, and `state`. A supplied `appScope` limits results to entries for that app and global entries. Omit it to list all scopes. |
+| `upsert_lexicon_entry(entry)` | Takes `LexiconInput { phrase, kind, heard, source, state, evidenceCount?, appScope }`. Returns the saved row. The key is `(kind, phrase, heard, appScope)`. Upserting that key updates source, state, and evidence count while preserving ID, creation time, and usage. |
+| `set_lexicon_state(id, entryState)` | Updates the state and returns the saved row. An unknown ID returns an error. |
+| `delete_lexicon_entry(id)` | Deletes the entry. Repeating a deletion succeeds. |
+
+`LexiconEntry` has the input fields plus `id`, `hits`, `createdAt`, and nullable
+`lastUsedAt`. Timestamps are RFC 3339. Evidence defaults to zero. Kinds are `spelling` and
+`replacement`, sources are `user`, `learned`, and `people`, and states are `pending`,
+`active`, and `muted`. The heard phrase is required for replacements and null for spellings.
+The app scope is a macOS bundle identifier or a Windows executable name. Scope matching is
+ASCII case-insensitive, and the optional `.exe` suffix is ignored. A null scope applies everywhere.
+
+The SQLite upgrade copies the legacy settings vocabulary into active global user spellings once.
+Settings responses and writes omit the old field. Dictation uses active spellings for its start
+app in the Whisper prompt and fuzzy correction. Meeting transcription, live captions, and the
+shape preview use active global spellings. Applying replacement entries is tracked in DIC-21.
+
+The Dictation settings editor shows active global user spellings. The browser mock accepts
+`?lexicon=empty|loading|error` to exercise its states.
 
 ## Dictation model residency and latency logs
 

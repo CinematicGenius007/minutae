@@ -117,7 +117,7 @@ impl std::fmt::Debug for TranscribeOptions {
 }
 
 impl TranscribeOptions {
-    /// Builds an `initial_prompt` from the user's vocabulary list (settings.vocabulary).
+    /// Builds an `initial_prompt` from the supplied active spellings.
     pub fn with_vocabulary(mut self, words: &[String]) -> Self {
         let words: Vec<&str> = words
             .iter()

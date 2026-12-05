@@ -40,7 +40,7 @@ use crate::{
     platform::identity::{AppIdentityLookup, app_changed},
     postprocess,
     shapes::resolve_shape,
-    source::{AudioSource, SAMPLE_RATE, SpeechToText},
+    source::{AudioSource, SAMPLE_RATE, SpeechToText, SpellingSource},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +56,6 @@ pub struct DictationConfig {
     pub app_rules: Vec<AppRule>,
     pub start_sound: bool,
     pub quick_shapes: [Shape; 5],
-    pub vocabulary: Vec<String>,
     /// Attach the captured samples to [`DictationEvent::Finished`].
     pub keep_audio: bool,
 }
@@ -72,7 +71,6 @@ impl Default for DictationConfig {
             app_rules: vec![],
             start_sound: false,
             quick_shapes: QUICK_PRESETS.map(ShapePreset::shape),
-            vocabulary: Vec::new(),
             keep_audio: false,
         }
     }
@@ -86,7 +84,6 @@ impl DictationConfig {
             app_rules: settings.dictation_rules(),
             start_sound: settings.dictation_start_sound,
             quick_shapes: QUICK_PRESETS.map(|preset| settings.dictation_shape(preset)),
-            vocabulary: settings.vocabulary.clone(),
             keep_audio: settings.keep_dictation_audio,
             ..Self::default()
         }
@@ -180,6 +177,7 @@ pub enum DictationEvent {
 pub struct DictationDeps {
     pub audio: Arc<dyn AudioSource>,
     pub stt: Arc<dyn SpeechToText>,
+    pub spellings: Arc<dyn SpellingSource>,
     pub inserter: Arc<dyn Inserter>,
     pub apps: Arc<dyn AppIdentityLookup>,
 }
@@ -241,7 +239,6 @@ struct Job {
     app: Option<AppIdentity>,
     shape: Shape,
     duration_ms: u64,
-    vocabulary: Vec<String>,
     keep_audio: bool,
     audio_notice: Option<String>,
 }
@@ -667,7 +664,6 @@ impl Shared {
             } else {
                 elapsed.as_millis() as u64
             },
-            vocabulary: inner.config.vocabulary.clone(),
             keep_audio: inner.config.keep_audio,
             audio_notice,
         };
@@ -718,11 +714,26 @@ impl Shared {
             }
             return;
         }
+        let scope = job.app.as_ref().and_then(|app| {
+            app.macos_bundle_id
+                .as_deref()
+                .or(app.windows_executable.as_deref())
+        });
+        let vocabulary = match self.deps.spellings.active_spellings(scope).await {
+            Ok(words) => words,
+            Err(error) => {
+                tracing::warn!(%error, "could not load dictation spellings");
+                Vec::new()
+            }
+        };
+        if job.control.is_cancelled() {
+            return;
+        }
         let asr_started = Instant::now();
         let transcript = self
             .deps
             .stt
-            .transcribe(&job.samples, &job.vocabulary, job.control.cancel_flag())
+            .transcribe(&job.samples, &vocabulary, job.control.cancel_flag())
             .await;
         tracing::info!(name: "dictation.asr_done", stage = "dictation.asr_done", session = job.session, model_warm = job.model_warm, duration_ms = asr_started.elapsed().as_millis() as u64, ok = transcript.is_ok(), since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64);
         let raw = match transcript {
@@ -739,7 +750,7 @@ impl Shared {
             }
         };
         let postprocess_started = Instant::now();
-        let text = postprocess::process_with_shape(&raw, &job.shape, &job.vocabulary);
+        let text = postprocess::process_with_shape(&raw, &job.shape, &vocabulary);
         tracing::info!(name: "dictation.postprocess_done", stage = "dictation.postprocess_done", session = job.session, model_warm = job.model_warm, duration_ms = postprocess_started.elapsed().as_millis() as u64, since_key_up_ms = job.key_up_at.elapsed().as_millis() as u64);
         {
             let Some(mut inner) = self.current(job.session) else {

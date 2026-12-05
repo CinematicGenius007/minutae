@@ -130,22 +130,15 @@
 /* Vocabulary (Dictation) */
 .vocabForm { display: flex; }
 .vocabField { flex: 1 1 0; }
-.addBtn {
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
+.vocabField .addBtn {
+  height: var(--h-select);
   padding-inline: var(--s-4);
-  margin-right: calc(var(--s-4) * -1 + 6px);
-  border-radius: calc(var(--radius-sm) - 1px);
-  background: var(--ink);
-  color: var(--on-ink);
+  margin-right: calc(var(--s-3) - var(--s-4));
+  border: 0;
+  border-radius: calc(var(--radius-sm) - var(--hairline));
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-  font-weight: var(--fw-medium);
-  transition: background-color var(--t-fast);
 }
-.addBtn:hover { background: var(--ink-hover); }
-.addBtn:disabled { background: var(--surface); color: var(--faint); }
 .tags { display: flex; flex-wrap: wrap; gap: var(--s-3); }
 
 /* Shortcut recorder keycap */

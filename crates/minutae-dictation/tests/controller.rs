@@ -6,7 +6,8 @@ use minutae_core::HotkeyMode;
 use minutae_dictation::{
     CopyReason, DictationConfig, DictationController, DictationDeps, DictationEvent,
     DictationState, HudFixAction, HudState, InsertOutcome,
-    fakes::{FakeAudio, FakeInserter, FakeSpeech},
+    fakes::{FakeAudio, FakeInserter, FakeSpeech, FakeSpellings},
+    platform::identity::{AppIdentity, AppIdentityLookup, FakeAppIdentityLookup},
     shapes::ShapePreset,
 };
 use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver, time::sleep};
@@ -17,16 +18,28 @@ struct Rig {
     audio: Arc<FakeAudio>,
     stt: Arc<FakeSpeech>,
     ins: Arc<FakeInserter>,
+    spellings: Arc<FakeSpellings>,
 }
 
 fn rig_with(stt: Arc<FakeSpeech>, outcome: InsertOutcome, config: DictationConfig) -> Rig {
-    let audio = FakeAudio::one_second();
     let ins = FakeInserter::new(outcome);
+    rig_with_apps(stt, ins.clone(), config, ins)
+}
+
+fn rig_with_apps(
+    stt: Arc<FakeSpeech>,
+    ins: Arc<FakeInserter>,
+    config: DictationConfig,
+    apps: Arc<dyn AppIdentityLookup>,
+) -> Rig {
+    let audio = FakeAudio::one_second();
+    let spellings = Arc::new(FakeSpellings::default());
     let deps = DictationDeps {
         audio: audio.clone(),
         stt: stt.clone(),
+        spellings: spellings.clone(),
         inserter: ins.clone(),
-        apps: ins.clone(),
+        apps,
     };
     let (ctl, rx) = DictationController::new(deps, config, Handle::current());
     Rig {
@@ -35,6 +48,7 @@ fn rig_with(stt: Arc<FakeSpeech>, outcome: InsertOutcome, config: DictationConfi
         audio,
         stt,
         ins,
+        spellings,
     }
 }
 
@@ -554,17 +568,21 @@ async fn microphone_failure_is_reported() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn vocabulary_and_audio_settings_apply() {
+async fn active_spellings_feed_asr_and_fuzzy_cleanup() {
     let config = DictationConfig {
-        vocabulary: vec!["SwiftUI".into()],
         keep_audio: true,
         ..Default::default()
     };
-    let mut r = rig_with(
+    let mut r = rig_with_apps(
         FakeSpeech::new("built in swift ui"),
-        InsertOutcome::Inserted,
+        FakeInserter::new(InsertOutcome::Inserted),
         config,
+        Arc::new(FakeAppIdentityLookup(Some(AppIdentity {
+            macos_bundle_id: Some("com.apple.Notes".into()),
+            ..Default::default()
+        }))),
     );
+    r.spellings.words.lock().unwrap().push("SwiftUI".into());
     r.ctl.key_down();
     sleep(ms(400)).await;
     r.ctl.key_up();
@@ -580,6 +598,10 @@ async fn vocabulary_and_audio_settings_apply() {
         })
         .unwrap();
     assert_eq!(finished.dictation.text, "Built in SwiftUI.");
+    assert_eq!(
+        *r.spellings.requested_scopes.lock().unwrap(),
+        vec![Some("com.apple.Notes".into())]
+    );
     assert_eq!(finished.audio.as_ref().map(Vec::len), Some(16_000));
     assert_eq!(
         r.stt.calls.lock().unwrap()[0],

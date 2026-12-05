@@ -744,43 +744,23 @@ fn title_search_folds_non_ascii_case() {
 fn v2_migration_backfills_title_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("m.db");
-    let s = Store::open(&path).unwrap();
-    let m = meeting("Über Sync", Utc::now());
-    s.create_meeting(&m).unwrap();
-    // Roll the file back to a v1 database.
-    s.write(|c| {
-        c.execute_batch(
-            "ALTER TABLE meetings DROP COLUMN title_lc;
-             ALTER TABLE meetings DROP COLUMN echo_cancel;
-             ALTER TABLE meetings DROP COLUMN exported_checklist;
-             ALTER TABLE meetings DROP COLUMN markdown_file;
-             ALTER TABLE meetings DROP COLUMN checklist_curated;
-             ALTER TABLE meetings DROP COLUMN jobs_retired;
-             ALTER TABLE meetings DROP COLUMN audio_removed;
-             ALTER TABLE meetings DROP COLUMN markdown_removed;
-             ALTER TABLE tracks DROP COLUMN deleted;
-             DROP TABLE meeting_exports;
-             DROP TABLE storage_folders;
-             DROP TABLE pending_file_cleanup;
-             DROP TABLE pending_summary_scans;
-             ALTER TABLE action_items DROP COLUMN source_ms;
-             DROP TABLE meeting_waveforms;
-             DROP TABLE discarded_recordings;
-             DROP TABLE legacy_imports;
-             ALTER TABLE dictations DROP COLUMN app_identity;
-             ALTER TABLE dictations DROP COLUMN shape;
-             PRAGMA user_version = 1;",
-        )?;
-        Ok(())
-    })
-    .unwrap();
-    drop(s);
+    let id = Uuid::new_v4();
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        schema::migrate_to(&mut conn, 1).unwrap();
+        conn.execute(
+            "INSERT INTO meetings (id, title, started_at, status, created_at, updated_at)
+             VALUES (?1, 'Über Sync', 0, 'done', 0, 0)",
+            [id.to_string()],
+        )
+        .unwrap();
+    }
     let s = Store::open(&path).unwrap();
     assert_eq!(s.schema_version().unwrap(), schema::SCHEMA_VERSION);
     let hits = s.search("über", &SearchFilters::default()).unwrap();
     assert!(
         hits.iter()
-            .any(|h| h.kind == HitKind::Meeting && h.meeting_id == Some(m.id))
+            .any(|h| h.kind == HitKind::Meeting && h.meeting_id == Some(id))
     );
 }
 

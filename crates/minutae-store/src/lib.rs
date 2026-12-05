@@ -11,6 +11,7 @@ mod dictations;
 pub mod export;
 mod import;
 mod jobs;
+mod lexicon;
 mod meeting_content;
 pub use meeting_content::PendingFileCleanup;
 mod meetings;
@@ -31,6 +32,9 @@ use rusqlite::{Connection, OpenFlags};
 pub use dictations::DictationStats;
 pub use import::{ImportedMeeting, LegacyKind};
 pub use jobs::{JobKind, JobRecord, JobState, NewJob};
+pub use lexicon::{
+    LexiconEntry, LexiconFilters, LexiconInput, LexiconKind, LexiconSource, LexiconState,
+};
 pub use meetings::{
     DayGroup, MeetingDetail, MeetingListItem, Track as TrackFile, WeekStats, group_by_local_day,
 };

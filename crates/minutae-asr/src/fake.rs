@@ -7,22 +7,26 @@ use minutae_core::{Segment, Track};
 use crate::{ProgressFn, Result, TranscribeOptions, Transcriber};
 
 /// Returns canned `(start_ms, end_ms, text)` segments (clipped to the input length)
-/// and records how many times it was called.
+/// and records each call’s initial prompt.
 pub struct FakeTranscriber {
     segments: Vec<(u64, u64, String)>,
-    calls: Mutex<usize>,
+    prompts: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeTranscriber {
     pub fn new(segments: Vec<(u64, u64, String)>) -> Self {
         Self {
             segments,
-            calls: Mutex::new(0),
+            prompts: Mutex::new(Vec::new()),
         }
     }
 
     pub fn calls(&self) -> usize {
-        *self.calls.lock().unwrap()
+        self.prompts.lock().unwrap().len()
+    }
+
+    pub fn prompts(&self) -> Vec<Option<String>> {
+        self.prompts.lock().unwrap().clone()
     }
 }
 
@@ -41,10 +45,13 @@ impl Transcriber for FakeTranscriber {
         &self,
         samples: &[f32],
         track: Track,
-        _opts: &TranscribeOptions,
+        opts: &TranscribeOptions,
         progress: Option<ProgressFn>,
     ) -> Result<Vec<Segment>> {
-        *self.calls.lock().unwrap() += 1;
+        self.prompts
+            .lock()
+            .unwrap()
+            .push(opts.initial_prompt.clone());
         let len_ms = samples.len() as u64 * 1000 / crate::TARGET_SAMPLE_RATE as u64;
         if let Some(p) = &progress {
             p(1.0);

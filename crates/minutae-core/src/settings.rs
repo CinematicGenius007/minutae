@@ -118,6 +118,8 @@ pub struct AppSettings {
     pub keep_dictation_audio: bool,
     /// None = keep dictations and their audio forever.
     pub dictation_retention_days: Option<u32>,
+    #[deprecated(note = "Legacy settings input; use the lexicon store")]
+    #[serde(skip_serializing)]
     pub vocabulary: Vec<String>,
     // Storage
     /// None = never delete audio.
@@ -125,6 +127,7 @@ pub struct AppSettings {
     pub recordings_path: Option<String>,
 }
 
+#[allow(deprecated)] // Initialize the legacy input when it is absent.
 impl Default for AppSettings {
     fn default() -> Self {
         Self {

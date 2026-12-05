@@ -37,4 +37,4 @@ pub use shortcuts::{
     BoundShortcut, KeyAction, KeySink, PortalBinding, PortalError, ReleaseSupport, ShortcutId,
     ShortcutPortal, ShortcutRequest, ShortcutSignal, SignalTranslator, run_router, xdg_trigger,
 };
-pub use source::{AudioSource, SAMPLE_RATE, SpeechToText};
+pub use source::{AudioSource, SAMPLE_RATE, SpeechToText, SpellingSource};
