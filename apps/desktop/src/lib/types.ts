@@ -169,6 +169,21 @@ export interface Dictation {
   id: Uuid; createdAt: string; text: string; rawText: string; targetApp: string | null;
   wordCount: number; durationMs: number; inserted: boolean;
   appIdentity: AppIdentity | null; shape: Shape | null;
+  /** The text before the first history edit. Null until the dictation is edited. */
+  originalText: string | null;
+  editedAt: string | null;
+  /** Labels of what the edits taught the lexicon, such as "post hog → PostHog" or "Minutae". */
+  taught: string[];
+}
+/** One thing a history edit would teach: a spelling or a heard → written pair. */
+export interface LearnedLabel { kind: LexiconKind; label: string }
+export interface DictationEditPreview { teaches: LearnedLabel[] }
+export interface DictationEditResult {
+  dictation: Dictation;
+  /** Lexicon entries this edit created or advanced. */
+  learned: LexiconEntry[];
+  /** Learned entries this edit muted because the user changed a fix back. */
+  dropped: LexiconEntry[];
 }
 export interface DictationStats { wordsThisWeek: number; minutesSaved: number }
 
@@ -339,5 +354,5 @@ export interface ImportFinished { result: ImportResult | null; error: string | n
 
 export type Route =
   | "/" | "/live" | "/dictate" | "/library" | "/onboarding" | "/gallery"
-  | `/meetings/${string}` | `/settings/${SettingsSection}`;
+  | `/meetings/${string}` | `/settings/${SettingsSection}` | `/settings/dictation/vocabulary`;
 export type SettingsSection = "general" | "transcription" | "summaries" | "dictation" | "storage" | "usage";

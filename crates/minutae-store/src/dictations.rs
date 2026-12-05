@@ -5,7 +5,7 @@ use minutae_core::{Dictation, DictationId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, Store, from_ms, ms, parse_uuid};
+use crate::{Result, Store, StoreError, from_ms, ms, now_ms, parse_uuid};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +15,7 @@ pub struct DictationStats {
     pub duration_ms: u64,
 }
 
-const COLS: &str = "id, created_at, text, raw_text, target_app, word_count, duration_ms, inserted, app_identity, shape";
+const COLS: &str = "id, created_at, text, raw_text, target_app, word_count, duration_ms, inserted, app_identity, shape, original_text, edited_at, taught";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Dictation> {
     Ok(Dictation {
@@ -29,6 +29,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Dictation> {
         inserted: r.get(7)?,
         app_identity: json_column(r, 8)?,
         shape: json_column(r, 9)?,
+        original_text: r.get(10)?,
+        edited_at: r.get::<_, Option<i64>>(11)?.map(from_ms),
+        taught: json_column(r, 12)?.unwrap_or_default(),
     })
 }
 
@@ -52,7 +55,7 @@ fn json_column<T: serde::de::DeserializeOwned>(
 pub(crate) fn write_dictation(c: &rusqlite::Connection, d: &Dictation) -> Result<()> {
     c.execute(
         &format!(
-            "INSERT INTO dictations ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+            "INSERT INTO dictations ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
         ),
         params![
             d.id.to_string(),
@@ -68,6 +71,11 @@ pub(crate) fn write_dictation(c: &rusqlite::Connection, d: &Dictation) -> Result
                 .map(serde_json::to_string)
                 .transpose()?,
             d.shape.as_ref().map(serde_json::to_string).transpose()?,
+            d.original_text,
+            d.edited_at.map(ms),
+            (!d.taught.is_empty())
+                .then(|| serde_json::to_string(&d.taught))
+                .transpose()?,
         ],
     )?;
     Ok(())
@@ -86,6 +94,61 @@ impl Store {
                 row,
             )
             .optional()?)
+        })
+    }
+
+    /// Replaces a dictation's text with the user's edit (DIC-24) and returns
+    /// the text it had before, with the saved row. The first edit stores the
+    /// inserted text as `original_text`; later edits keep it. Saving the same
+    /// text changes nothing. Empty text is refused: delete the dictation
+    /// instead.
+    pub fn edit_dictation_text(&self, id: DictationId, text: &str) -> Result<(String, Dictation)> {
+        if text.trim().is_empty() {
+            return Err(StoreError::Invalid(
+                "A dictation can't be empty. Delete it instead.".into(),
+            ));
+        }
+        self.transaction(|tx| {
+            let key = id.to_string();
+            let current = tx
+                .query_row(
+                    &format!("SELECT {COLS} FROM dictations WHERE id = ?1"),
+                    [&key],
+                    row,
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound(key.clone()))?;
+            if current.text == text {
+                return Ok((current.text.clone(), current));
+            }
+            tx.execute(
+                "UPDATE dictations
+                 SET text = ?2, word_count = ?3, edited_at = ?4,
+                     original_text = coalesce(original_text, text)
+                 WHERE id = ?1",
+                params![key, text, text.split_whitespace().count() as u32, now_ms()],
+            )?;
+            let saved = tx.query_row(
+                &format!("SELECT {COLS} FROM dictations WHERE id = ?1"),
+                [&key],
+                row,
+            )?;
+            Ok((current.text, saved))
+        })
+    }
+
+    /// Replaces the labels of what edits taught the lexicon (DIC-24). Labels
+    /// accumulate across edits; the caller passes the full list.
+    pub fn set_dictation_taught(&self, id: DictationId, taught: &[String]) -> Result<()> {
+        self.write(|c| {
+            let json = (!taught.is_empty())
+                .then(|| serde_json::to_string(taught))
+                .transpose()?;
+            c.execute(
+                "UPDATE dictations SET taught = ?2 WHERE id = ?1",
+                params![id.to_string(), json],
+            )?;
+            Ok(())
         })
     }
 

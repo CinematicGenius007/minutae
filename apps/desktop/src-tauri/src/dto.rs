@@ -330,6 +330,36 @@ pub struct Dictation {
     pub word_count: u32,
     pub duration_ms: u64,
     pub inserted: bool,
+    /// The text as first inserted; null until the dictation is edited.
+    pub original_text: Option<String>,
+    pub edited_at: Option<String>,
+    /// Short labels for what edits taught the lexicon.
+    pub taught: Vec<String>,
+}
+
+/// One thing a saved edit teaches, e.g. `versal → Vercel` (replacement) or
+/// `PostHog` (spelling).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedLabel {
+    pub kind: minutae_store::LexiconKind,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationEditPreview {
+    pub teaches: Vec<LearnedLabel>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationEditResult {
+    pub dictation: Dictation,
+    /// Entries this edit taught or counted a sighting for.
+    pub learned: Vec<LexiconEntry>,
+    /// Learned entries this edit changed back, now dropped.
+    pub dropped: Vec<LexiconEntry>,
 }
 
 impl From<&minutae_core::Dictation> for Dictation {
@@ -345,6 +375,9 @@ impl From<&minutae_core::Dictation> for Dictation {
             word_count: d.word_count,
             duration_ms: d.duration_ms,
             inserted: d.inserted,
+            original_text: d.original_text.clone(),
+            edited_at: d.edited_at.map(|at| at.to_rfc3339()),
+            taught: d.taught.clone(),
         }
     }
 }
@@ -919,6 +952,59 @@ mod tests {
         assert_eq!(json["evidenceCount"], 0);
     }
 
+    #[test]
+    fn dictation_edit_wire_shape() {
+        let preview = DictationEditPreview {
+            teaches: vec![LearnedLabel {
+                kind: minutae_store::LexiconKind::Replacement,
+                label: "versal \u{2192} Vercel".into(),
+            }],
+        };
+        let json = serde_json::to_value(&preview).unwrap();
+        assert_eq!(json["teaches"][0]["kind"], "replacement");
+        assert_eq!(json["teaches"][0]["label"], "versal \u{2192} Vercel");
+        assert_keys(&json["teaches"][0], &["kind", "label"]);
+
+        let store = minutae_store::Store::open_in_memory().unwrap();
+        let entry = LexiconEntry::from(
+            store
+                .record_learned_candidate(
+                    minutae_store::LexiconKind::Spelling,
+                    "PostHog",
+                    None,
+                    None,
+                )
+                .unwrap(),
+        );
+        let dictation = Dictation::from(&minutae_core::Dictation {
+            id: Uuid::nil(),
+            created_at: chrono::Utc::now(),
+            text: "Ship PostHog".into(),
+            raw_text: "ship post hog".into(),
+            target_app: None,
+            app_identity: None,
+            shape: None,
+            word_count: 2,
+            duration_ms: 1,
+            inserted: true,
+            original_text: Some("Ship post hog".into()),
+            edited_at: Some(chrono::Utc::now()),
+            taught: vec!["PostHog".into()],
+        });
+        let result = DictationEditResult {
+            dictation,
+            learned: vec![entry],
+            dropped: vec![],
+        };
+        assert_keys(&result, &["dictation", "learned", "dropped"]);
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["dictation"]["originalText"], "Ship post hog");
+        assert_eq!(json["dictation"]["taught"][0], "PostHog");
+        assert!(json["dictation"]["editedAt"].is_string());
+        assert_eq!(json["learned"][0]["state"], "pending");
+        assert_eq!(json["dropped"], serde_json::json!([]));
+    }
+
     fn failure() -> Failure {
         Failure {
             kind: FailureKind::NoProviderReady,
@@ -1190,10 +1276,16 @@ mod tests {
             word_count: 1,
             duration_ms: 1,
             inserted: true,
+            original_text: None,
+            edited_at: None,
+            taught: vec![],
         };
         assert_keys(
             &d,
             &[
+                "originalText",
+                "editedAt",
+                "taught",
                 "id",
                 "createdAt",
                 "text",

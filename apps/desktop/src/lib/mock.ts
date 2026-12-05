@@ -21,6 +21,7 @@
 //   ?import=none       no older Minutae data (also: error, running, failed; see legacyScan below)
 //   ?lexicon=empty|loading|error   force a vocabulary state in Dictation settings
 //   ?dictations=loading|error|errorOnce   force Dictate list loading or error state (errorOnce recovers on retry)
+//   ?dictationEdit=error   saving a history edit fails (the editor stays open with the error)
 //   ?update=available|checking|error|disabled   start the updater in that phase (default idle)
 //   ?channel=scoop|source   a copy that can't install updates itself and shows its update command
 //
@@ -35,7 +36,7 @@ import type {
   ModelInfo, Permissions, ProviderStatus, RecordingState, SearchHit, ShortcutStatus, Track,
   UpdateStatus, UsageMonth, ActionItem, ActionItemInput, MeetingContents, MeetingDeletion,
   MeetingPart, MeetingPartFailure, TrackWaveform, WaveformRange, ActionChangeResult,
-  LexiconEntry, LexiconFilters, LexiconInput, LexiconState,
+  LexiconEntry, LexiconFilters, LexiconInput, LexiconState, LearnedLabel, DictationEditPreview, DictationEditResult,
 } from "./types";
 
 type Listener = (payload: unknown) => void;
@@ -174,18 +175,33 @@ let settings: AppSettings = {
 };
 
 const lexiconMode = params.get("lexicon");
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const entry = (n: number, over: Partial<LexiconEntry> & Pick<LexiconEntry, "phrase">): LexiconEntry => ({
+  id: id(700 + n), kind: "spelling", heard: null, source: "user", state: "active", evidenceCount: 0, hits: 0,
+  lastUsedAt: null, createdAt: iso(0, 10, 0), appScope: null, lastSeenAt: iso(0, 10, 0), stateChangedAt: iso(0, 10, 0),
+  mutedReason: null, ...over,
+});
+// One entry per state the Vocabulary page draws. Dates sit around the fixed mock "today" (20 Nov);
+// `ago()` keeps "just now" true whatever the clock says.
 let lexicon: LexiconEntry[] = lexiconMode === "empty" ? [] : [
-  ...["Minutae", "whisper.cpp", "Priya Raman", "SwiftUI"].map((phrase, index): LexiconEntry => ({
-    id: id(700 + index), phrase, kind: "spelling", heard: null, source: "user",
-    state: "active", evidenceCount: 0, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 0), appScope: null,
-    lastSeenAt: iso(0, 10, 0), stateChangedAt: iso(0, 10, 0), mutedReason: null,
-  })),
-  { id: id(704), phrase: "PostHog", kind: "spelling", heard: null, source: "learned",
-    state: "pending", evidenceCount: 1, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 5), appScope: null,
-    lastSeenAt: iso(0, 10, 5), stateChangedAt: iso(0, 10, 5), mutedReason: null },
-  { id: id(705), phrase: "—", kind: "replacement", heard: "em dash", source: "user",
-    state: "active", evidenceCount: 0, hits: 0, lastUsedAt: null, createdAt: iso(0, 10, 10), appScope: "com.apple.notes",
-    lastSeenAt: iso(0, 10, 10), stateChangedAt: iso(0, 10, 10), mutedReason: null },
+  ...["Kubernetes", "whisper.cpp", "Priya Raman", "SwiftUI"].map((phrase, index) => entry(index, { phrase })),
+  entry(4, { phrase: "Kubernetes", kind: "replacement", heard: "k8s", hits: 12, lastUsedAt: iso(1, 9, 0) }),
+  entry(5, { phrase: "PR", kind: "replacement", heard: "pea are", hits: 3, lastUsedAt: iso(2, 9, 0),
+    appScope: "com.tinyspeck.slackmacgap" }),
+  entry(6, { phrase: "Tauri", kind: "replacement", heard: "tory", source: "learned", evidenceCount: 2, hits: 0,
+    lastSeenAt: ago(20_000), stateChangedAt: ago(20_000), createdAt: iso(2, 10, 0) }),
+  entry(7, { phrase: "PostHog", kind: "replacement", heard: "post hog", source: "learned", state: "pending",
+    evidenceCount: 1, lastSeenAt: iso(0, 10, 5), stateChangedAt: iso(0, 10, 5), createdAt: iso(0, 10, 5) }),
+  entry(8, { phrase: "Kube", kind: "replacement", heard: "cube", source: "learned", state: "muted", mutedReason: "reverted",
+    evidenceCount: 2, lastSeenAt: iso(5, 9, 0), stateChangedAt: iso(0, 9, 0), createdAt: iso(5, 9, 0) }),
+  entry(9, { phrase: "Minutae", kind: "replacement", heard: "Minutay", source: "learned", evidenceCount: 3, hits: 14,
+    lastUsedAt: iso(0, 9, 0), lastSeenAt: iso(2, 9, 5), stateChangedAt: iso(2, 9, 5), createdAt: iso(3, 9, 0) }),
+  entry(10, { phrase: "Grafana", kind: "replacement", heard: "graph ana", source: "learned", state: "muted", mutedReason: "unused",
+    evidenceCount: 2, lastSeenAt: iso(92, 9, 0), stateChangedAt: iso(3, 9, 0), createdAt: iso(100, 9, 0) }),
+  entry(11, { phrase: "GraphQL", kind: "replacement", heard: "graph QL", source: "learned", evidenceCount: 2, hits: 4,
+    lastUsedAt: iso(4, 9, 0), lastSeenAt: iso(8, 9, 0), stateChangedAt: iso(8, 9, 0), createdAt: iso(9, 9, 0) }),
+  entry(12, { phrase: "Prakash Iyer", source: "people", hits: 31, lastUsedAt: iso(0, 9, 30),
+    lastSeenAt: iso(10, 9, 0), stateChangedAt: iso(10, 9, 0), createdAt: iso(10, 9, 0) }),
 ];
 const scopeKey = (scope: string) => scope.trim().replace(/\.exe$/i, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
@@ -485,13 +501,17 @@ let dictations: Dictation[] = empty ? [] : [
   ["Thanks for the notes. Let's keep the May date and I'll send the revised plan to the team before Friday's review.", "Mail", 16, 2],
   ["Refactor the recorder so it writes chunks to disk every thirty seconds instead of holding the whole buffer.", "Xcode", 15, 47],
   ["Running ten minutes late, start without me.", "Messages", 11, 20],
-  ["Standup: finished the model download flow, today on the summary prompt, no blockers.", "Slack", 9, 5],
-].map(([text, app, h, m], i) => ({
+  ["Standup: finished the Minutae model download flow, today on the summary prompt, no blockers.", "Slack", 9, 5],
+].map(([text, app, h, m], i): Dictation => ({
   id: id(300 + i), createdAt: iso(params.has("oldDictations") && i === 3 ? 10 : 0, h as number, m as number), text: text as string, rawText: text as string,
   targetApp: app as string,
   appIdentity: { displayName: app as string, macosBundleId: mockApps.find((a) => a.displayName === app)?.app.value ?? null,
     x11WindowClass: null, windowsExecutable: null },
   shape: i === 2 ? null : presets[i === 0 ? "email" : i === 1 ? "codeAndCommit" : "chatMessage"], wordCount: (text as string).split(/\s+/).length, durationMs: 6000, inserted: true,
+  // The Slack standup was fixed from "Minutay" once, so it shows the Edited note.
+  originalText: i === 3 ? (text as string).replace("Minutae", "Minutay") : null,
+  editedAt: i === 3 ? iso(0, 9, 20) : null,
+  taught: i === 3 ? ["Minutay → Minutae"] : [],
 }));
 
 function removeDictations(remove: (entry: Dictation) => boolean) {
@@ -500,6 +520,61 @@ function removeDictations(remove: (entry: Dictation) => boolean) {
     dictations = remaining;
     emit("dictations://changed", null);
   }
+}
+
+// A tiny stand-in for the Rust differ: one contiguous changed span, a few words each side, becomes
+// "heard → written". Enough to drive the editor's preview and the lexicon without the backend.
+function mockTeaches(before: string, after: string): LearnedLabel[] {
+  const a = before.trim().split(/\s+/);
+  const b = after.trim().split(/\s+/);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const heard = a.slice(head, a.length - tail).join(" ").replace(/[.,!?;:]+$/, "");
+  const written = b.slice(head, b.length - tail).join(" ").replace(/[.,!?;:]+$/, "");
+  if (!heard || !written || heard === written || written.split(" ").length > 3 || heard.split(" ").length > 3) return [];
+  return [{ kind: "replacement", label: `${heard} → ${written}` }];
+}
+
+function mockSaveEdit(target: Dictation, text: string): DictationEditResult {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("A dictation can't be empty. Delete it instead.");
+  if (trimmed === target.text) return { dictation: target, learned: [], dropped: [] };
+  const now = new Date().toISOString();
+  const learned: LexiconEntry[] = [];
+  for (const { label } of mockTeaches(target.text, trimmed)) {
+    const [heard, phrase] = label.split(" → ") as [string, string];
+    const existing = lexicon.find((row) => row.source === "learned" && row.heard === heard && row.phrase === phrase);
+    const evidenceCount = (existing?.evidenceCount ?? 0) + 1;
+    const next: LexiconEntry = existing
+      ? { ...existing, evidenceCount, lastSeenAt: now, state: evidenceCount >= 2 ? "active" : existing.state,
+          stateChangedAt: evidenceCount >= 2 && existing.state !== "active" ? now : existing.stateChangedAt,
+          mutedReason: evidenceCount >= 2 ? null : existing.mutedReason }
+      : { id: crypto.randomUUID(), phrase, kind: "replacement", heard, source: "learned", state: "pending",
+          evidenceCount, hits: 0, lastUsedAt: null, createdAt: now, appScope: null, lastSeenAt: now,
+          stateChangedAt: now, mutedReason: null };
+    lexicon = existing ? lexicon.map((row) => (row.id === existing.id ? next : row)) : [...lexicon, next];
+    learned.push(next);
+  }
+  // Changing a learned fix back drops it.
+  const dropped: LexiconEntry[] = [];
+  for (const row of lexicon) {
+    if (row.source !== "learned" || row.state !== "active" || !row.heard) continue;
+    if (target.text.includes(row.phrase) && trimmed.includes(row.heard) && !trimmed.includes(row.phrase)) {
+      const muted: LexiconEntry = { ...row, state: "muted", mutedReason: "reverted", stateChangedAt: now };
+      lexicon = lexicon.map((other) => (other.id === row.id ? muted : other));
+      dropped.push(muted);
+    }
+  }
+  const taught = [...new Set([...target.taught, ...learned.map((row) => `${row.heard} → ${row.phrase}`)])];
+  const saved: Dictation = {
+    ...target, text: trimmed, wordCount: trimmed.split(/\s+/).length, editedAt: now,
+    originalText: target.originalText ?? target.text, taught,
+  };
+  dictations = dictations.map((row) => (row.id === saved.id ? saved : row));
+  emit("dictations://changed", null);
+  return { dictation: saved, learned, dropped };
 }
 
 // Live captions. `?captions=off | noModel` sets the status; `?captions=none` keeps them on but
@@ -1041,6 +1116,21 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         );
       }
       return r(dictations.slice(0, (args.limit as number | undefined) ?? 100));
+    case "preview_dictation_edit": {
+      const target = dictations.find((entry) => entry.id === args.id);
+      if (!target) return fail(`not found: ${args.id}`);
+      return r({ teaches: mockTeaches(target.text, args.text as string) } satisfies DictationEditPreview);
+    }
+    case "save_dictation_edit": {
+      const target = dictations.find((entry) => entry.id === args.id);
+      if (!target) return fail(`not found: ${args.id}`);
+      if (params.get("dictationEdit") === "error") return fail("Couldn't save the edit. The history file is locked.");
+      try {
+        return r(mockSaveEdit(target, args.text as string));
+      } catch (error) {
+        return fail((error as Error).message);
+      }
+    }
     case "delete_dictation":
       removeDictations((entry) => entry.id === args.id);
       return r(undefined);

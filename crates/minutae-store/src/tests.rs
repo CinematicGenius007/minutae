@@ -238,6 +238,78 @@ fn summary_upsert_keeps_done_and_toggle() {
 }
 
 #[test]
+fn editing_a_dictation_keeps_the_first_original() {
+    let s = Store::open_in_memory().unwrap();
+    let id = Uuid::new_v4();
+    s.insert_dictation(&Dictation {
+        app_identity: None,
+        shape: None,
+        id,
+        created_at: Utc::now(),
+        text: "ship the post hog funnel".into(),
+        raw_text: "um ship the post hog funnel".into(),
+        target_app: None,
+        word_count: 5,
+        duration_ms: 1000,
+        inserted: true,
+        original_text: None,
+        edited_at: None,
+        taught: Vec::new(),
+    })
+    .unwrap();
+    let fresh = s.get_dictation(id).unwrap().unwrap();
+    assert_eq!((fresh.original_text, fresh.edited_at), (None, None));
+
+    let (previous, first) = s
+        .edit_dictation_text(id, "ship the PostHog funnel")
+        .unwrap();
+    assert_eq!(previous, "ship the post hog funnel");
+    assert_eq!(first.text, "ship the PostHog funnel");
+    assert_eq!(first.word_count, 4);
+    assert_eq!(first.raw_text, "um ship the post hog funnel");
+    assert_eq!(
+        first.original_text.as_deref(),
+        Some("ship the post hog funnel")
+    );
+    assert!(first.edited_at.is_some());
+
+    let (previous, second) = s
+        .edit_dictation_text(id, "ship the PostHog funnel now")
+        .unwrap();
+    assert_eq!(previous, "ship the PostHog funnel");
+    assert_eq!(
+        second.original_text.as_deref(),
+        Some("ship the post hog funnel")
+    );
+    assert_eq!(second.word_count, 5);
+
+    // Same text: nothing changes. Empty text is refused. Unknown IDs are not found.
+    let (_, same) = s
+        .edit_dictation_text(id, "ship the PostHog funnel now")
+        .unwrap();
+    assert_eq!(same.edited_at, second.edited_at);
+    assert!(matches!(
+        s.edit_dictation_text(id, " \n"),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        s.edit_dictation_text(Uuid::new_v4(), "x"),
+        Err(StoreError::NotFound(_))
+    ));
+
+    s.set_dictation_taught(id, &["PostHog".into()]).unwrap();
+    assert_eq!(s.get_dictation(id).unwrap().unwrap().taught, ["PostHog"]);
+    // Search follows the edited text.
+    assert!(
+        s.get_dictation(id)
+            .unwrap()
+            .unwrap()
+            .text
+            .contains("PostHog")
+    );
+}
+
+#[test]
 fn dictations_and_stats() {
     let s = Store::open_in_memory().unwrap();
     let now = Utc::now();
@@ -259,6 +331,9 @@ fn dictations_and_stats() {
             word_count: *words,
             duration_ms: 1000,
             inserted: true,
+            original_text: None,
+            edited_at: None,
+            taught: Vec::new(),
         })
         .unwrap();
     }

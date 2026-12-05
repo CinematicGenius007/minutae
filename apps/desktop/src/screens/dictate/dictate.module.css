@@ -33,15 +33,30 @@
 }
 .howtoBody { font-size: var(--fs-body-sm); line-height: var(--lh-body-sm); color: var(--muted); }
 
-/* Recent list: fixed lanes (time 64 · text · app 120 · words 64 · actions 88). */
+/* Recent list: fixed lanes (time 64 · text · app 120 · words 64 · actions 108). */
 .list { display: flex; flex-direction: column; }
 .row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: flex-start;
   gap: var(--s-7);
   padding-block: calc(var(--s-5) + var(--s-1));
   border-bottom: var(--hairline) solid var(--line);
 }
+/* The standard list hover: a surface wash that reaches past the row's edges. */
+.row::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(var(--s-4) * -1);
+  z-index: -1;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  opacity: 0;
+  transition: opacity var(--t-fast);
+}
+.row:hover::before, .row:focus-within::before { opacity: 1; }
+.rowEditing::before, .rowEditing:hover::before, .rowEditing:focus-within::before { opacity: 0; }
 .time, .words {
   flex-shrink: 0;
   font-family: var(--font-mono);
@@ -76,7 +91,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--s-2);
-  width: calc(var(--s-10) * 2);
+  width: calc(var(--s-12) + var(--s-9));
   height: var(--s-7);
 }
 .copy.copy {
@@ -84,6 +99,42 @@
   min-height: var(--s-8);
   line-height: var(--s-7);
 }
+.edit { opacity: 0; }
+.row:hover .edit, .row:focus-within .edit, .edit:focus-visible { opacity: 1; }
+.edited {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--muted);
+}
+.note {
+  padding-top: var(--s-5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--muted);
+}
+
+/* Inline editor: the row keeps its lanes; the text lane becomes a field. */
+.rowEditing > .time, .rowEditing > .app, .rowEditing > .words { padding-top: var(--s-4); }
+.editor { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s-4); }
+.editFoot { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); flex-wrap: wrap; }
+.editStatus {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+  min-height: var(--lh-caption);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+.editCheck { flex-shrink: 0; }
+.pair { font-family: var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.editFailure { color: var(--destructive); }
+.editControls { display: flex; align-items: center; gap: var(--s-4); margin-inline-start: auto; }
+.editHint { font-family: var(--font-mono); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--muted); }
 .more {
   display: inline-flex;
   align-items: center;
@@ -100,7 +151,7 @@
 .more:hover { background: var(--surface); color: var(--ink); }
 
 @media (hover: none) {
-  .more { opacity: 1; }
+  .more, .edit { opacity: 1; }
 }
 
 @media (max-width: 1199px) {
@@ -115,13 +166,16 @@
   .howto { padding: var(--s-6); }
   .howtoLead { flex-wrap: wrap; gap: var(--s-4); }
   .row { flex-wrap: wrap; align-items: center; column-gap: var(--s-4); row-gap: var(--s-3); }
-  .text { flex: 1 0 100%; order: 1; }
+  .text, .editor { flex: 1 0 100%; order: 1; }
+  .rowEditing > .time, .rowEditing > .app, .rowEditing > .words { padding-top: 0; }
+  .editHint { display: none; }
   .time { order: 2; width: auto; }
   .app { order: 3; width: auto; max-width: 100%; }
   .words { order: 4; width: auto; text-align: left; }
   .actions { order: 5; margin-inline-start: auto; width: auto; height: auto; gap: var(--s-3); }
   .copy.copy { min-width: var(--s-10); min-height: var(--s-10); }
   .more { width: var(--s-10); height: var(--s-10); opacity: 1; }
+  .edit { opacity: 1; }
 }
 
 @media (prefers-contrast: more) {

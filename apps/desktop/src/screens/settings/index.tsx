@@ -8,6 +8,7 @@ import { StorageSection } from "./sections/Storage";
 import { SummariesSection } from "./sections/Summaries";
 import { TranscriptionSection } from "./sections/Transcription";
 import { UsageSection } from "./sections/Usage";
+import { VocabularySection } from "./sections/Vocabulary";
 import { errorText, useSettings } from "../../hooks";
 import p from "./shared/page.module.css";
 import s from "./settings.module.css";
@@ -26,7 +27,7 @@ function isSection(v: string | undefined): v is SettingsSection {
 }
 
 export default function SettingsScreen() {
-  const params = useParams<{ section?: string }>();
+  const params = useParams<{ section?: string; sub?: string }>();
   const section: SettingsSection = isSection(params.section) ? params.section : "general";
   const { settings, error, reload, update: write } = useSettings();
   const toast = useToast();
@@ -44,8 +45,10 @@ export default function SettingsScreen() {
   const ctx = { settings, error, reload, update };
   const label = SECTIONS.find((x) => x.id === section)?.label ?? "General";
 
-  // Usage and Storage read their own data; the rest need settings first.
-  const needsSettings = section !== "usage";
+  // Dictation › Vocabulary is a page of its own under the Dictation section.
+  const vocabulary = section === "dictation" && params.sub === "vocabulary";
+  // Usage, Storage and Vocabulary read their own data; the rest need settings first.
+  const needsSettings = section !== "usage" && !vocabulary;
 
   return (
     <section
@@ -74,8 +77,10 @@ export default function SettingsScreen() {
           </ul>
         </nav>
 
-        <div className={s.groups} aria-label={`${label} settings`} role="region">
-          {needsSettings && !ctx.settings ? (
+        <div className={s.groups} aria-label={vocabulary ? "Vocabulary settings" : `${label} settings`} role="region">
+          {vocabulary ? (
+            <VocabularySection />
+          ) : needsSettings && !ctx.settings ? (
             ctx.error ? (
               <EmptyState
                 title="Couldn't load your settings."

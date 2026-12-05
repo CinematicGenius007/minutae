@@ -355,6 +355,16 @@ UPDATE lexicon SET last_seen_at = created_at, state_changed_at = created_at;
 UPDATE lexicon SET muted_reason = 'user' WHERE state = 'muted';
 "#;
 
+/// v10: editing a past dictation (DIC-24). `original_text` is the text as it
+/// was first inserted, set by the first edit and kept by later ones.
+/// `taught` is a JSON array of short labels for what the edits taught the
+/// lexicon ("post hog → PostHog", or "PostHog" for a spelling).
+const V10: &str = r#"
+ALTER TABLE dictations ADD COLUMN original_text TEXT;
+ALTER TABLE dictations ADD COLUMN edited_at INTEGER;
+ALTER TABLE dictations ADD COLUMN taught TEXT;
+"#;
+
 fn migrate_vocabulary(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let words = {
         let mut stmt = tx.prepare(
@@ -429,6 +439,10 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         sql: V9,
+        data: None,
+    },
+    Migration {
+        sql: V10,
         data: None,
     },
 ];

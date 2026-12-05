@@ -494,3 +494,45 @@ fn reverts_find_learned_fixes_the_user_changed_back() {
     assert!(reverted("PostHog is down", "everything is fine now").is_empty());
     assert!(detect_reverts("PostHog is down", "post hog is down", &[]).is_empty());
 }
+
+#[test]
+fn lessons_carry_candidates_labels_and_reverts() {
+    let learned = vec!["PostHog".to_string()];
+    let lessons = lessons_from_edit(
+        "Deploy on versal tonight",
+        "Deploy on Vercel tonight",
+        &learned,
+    );
+    assert!(lessons.reverted.is_empty());
+    assert_eq!(
+        lessons
+            .candidates
+            .iter()
+            .map(candidate_label)
+            .collect::<Vec<_>>(),
+        ["versal \u{2192} Vercel"]
+    );
+
+    let spelling = lessons_from_edit("we track it in post hog", "we track it in PostHog", &[]);
+    assert_eq!(
+        spelling
+            .candidates
+            .iter()
+            .map(candidate_label)
+            .collect::<Vec<_>>(),
+        ["PostHog"]
+    );
+
+    let back = lessons_from_edit(
+        "ship the PostHog funnel today",
+        "ship the post hog funnel today",
+        &learned,
+    );
+    assert!(back.candidates.is_empty());
+    assert_eq!(back.reverted, ["PostHog"]);
+
+    assert_eq!(
+        lessons_from_edit("same text", "same text", &learned),
+        EditLessons::default()
+    );
+}

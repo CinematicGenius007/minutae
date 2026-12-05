@@ -6,8 +6,6 @@ import {
   Segmented,
   Select,
   SettingRow,
-  Tag,
-  TextField,
   Toggle,
   cx,
   shortcutKeys,
@@ -15,7 +13,7 @@ import {
   useToast,
 } from "@minutae/ui";
 import { useEffect, useState } from "react";
-import { errorText, updateSettings, useQuery, useShortcutStatus } from "../../../hooks";
+import { errorText, updateSettings, useGo, useShortcutStatus } from "../../../hooks";
 import { api } from "../../../lib/api";
 import type { AppSettings, ShortcutStatus } from "../../../lib/types";
 import { acceleratorFromEvent, shortcutProblem, toKitShortcut } from "../shared/format";
@@ -133,6 +131,7 @@ export function DictationSection({ settings, update }: SectionProps) {
   const platform = usePlatform();
   const shortcuts = useShortcutStatus();
   const toast = useToast();
+  const go = useGo();
   const [deleting, setDeleting] = useState(false);
   const deleteAll = () => {
     setDeleting(true);
@@ -300,93 +299,18 @@ export function DictationSection({ settings, update }: SectionProps) {
         />
       </section>
 
-      <Vocabulary />
-    </>
-  );
-}
-
-function Vocabulary() {
-  const toast = useToast();
-  const [word, setWord] = useState("");
-  const [saving, setSaving] = useState(false);
-  const query = useQuery(() => api.listLexicon({ kind: "spelling", source: "user", state: "active" }), []);
-  const words = query.data?.filter((entry) => entry.appScope === null) ?? [];
-
-  const save = async (change: () => Promise<void>) => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      await change();
-    } catch (error) {
-      toast.show({ title: errorText(error) });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const add = () => {
-    const phrase = word.trim();
-    if (!phrase || !query.data || query.error) return;
-    if (words.some((entry) => entry.phrase.toLowerCase() === phrase.toLowerCase())) {
-      setWord("");
-      return;
-    }
-    void save(async () => {
-      const entry = await api.upsertLexiconEntry({
-        phrase, kind: "spelling", heard: null, source: "user", state: "active", appScope: null,
-      });
-      query.setData((rows) => [...(rows ?? []).filter(({ id }) => id !== entry.id), entry]);
-      setWord("");
-    });
-  };
-
-  return (
-    <section className={cx(s.group, s.groupTight)} aria-labelledby="g-vocab" data-ready={!query.loading}>
-      <GroupLabel id="g-vocab" count="Names, products, jargon">
-        Words it should know
-      </GroupLabel>
-      <form
-        className={s.vocabForm}
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        <TextField
-          className={s.vocabField}
-          aria-label="Add a word"
-          placeholder="Add a name, product or term"
-          value={word}
-          readOnly={saving}
-          onChange={(e) => setWord(e.currentTarget.value)}
-          trailing={
-            <Button type="submit" className={s.addBtn} disabled={!word.trim() || !query.data || !!query.error || saving}>
-              Add
+      <section className={cx(s.group, s.groupTight)} aria-labelledby="g-vocab">
+        <GroupLabel id="g-vocab">Vocabulary</GroupLabel>
+        <SettingRow
+          title="Words it should know"
+          description="Names, products and fixes. Minutae also learns the words you correct in Dictate."
+          control={
+            <Button variant="quiet" onClick={() => go("/settings/dictation/vocabulary")}>
+              Open vocabulary
             </Button>
           }
         />
-      </form>
-      {query.loading ? (
-        <p className={s.providerDetail} role="status">Loading words…</p>
-      ) : query.error ? (
-        <div>
-          <p className={s.providerDetail} role="alert">{query.error.message}</p>
-          <Button variant="quiet" onClick={() => void query.refetch()}>Retry</Button>
-        </div>
-      ) : words.length > 0 ? (
-        <ul className={s.tags} aria-label="Words it knows" aria-busy={saving}>
-          {words.map(({ id, phrase }) => (
-            <li key={id}>
-              <Tag onRemove={() => void save(async () => {
-                await api.deleteLexiconEntry(id);
-                query.setData((rows) => rows?.filter((entry) => entry.id !== id));
-              })}>{phrase}</Tag>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className={s.providerDetail}>No words yet. Add names and jargon so dictation spells them right.</p>
-      )}
-    </section>
+      </section>
+    </>
   );
 }

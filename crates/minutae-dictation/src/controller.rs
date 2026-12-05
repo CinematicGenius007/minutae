@@ -847,6 +847,9 @@ impl Shared {
                 word_count: words,
                 duration_ms: job.duration_ms,
                 inserted: outcome == InsertOutcome::Inserted,
+                original_text: None,
+                edited_at: None,
+                taught: Vec::new(),
             };
             let used = matches!(outcome, InsertOutcome::Inserted | InsertOutcome::Copied(_));
             let audio = job.keep_audio.then_some(job.samples);

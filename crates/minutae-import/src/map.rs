@@ -432,6 +432,9 @@ pub(crate) fn import_dictation(
             d.insert_method.as_deref(),
             Some("pasteboard" | "accessibility" | "typing")
         ),
+        original_text: None,
+        edited_at: None,
+        taught: Vec::new(),
     };
     let tags = db.tags("dictation", &d.id).unwrap_or_default();
     let extra = (!tags.is_empty()).then(|| serde_json::json!({ "tags": tags }));

@@ -6,6 +6,7 @@ mod commands;
 pub mod dictation;
 mod dictation_sound;
 pub mod dto;
+mod history_edit;
 pub mod meeting_content;
 mod model_warmth;
 pub mod models;
@@ -454,6 +455,8 @@ pub fn run() {
             commands::upsert_lexicon_entry,
             commands::set_lexicon_state,
             commands::delete_lexicon_entry,
+            commands::preview_dictation_edit,
+            commands::save_dictation_edit,
             commands::get_dictation_hud,
             commands::switch_dictation_shape,
             commands::set_dictation_hud_interaction,
