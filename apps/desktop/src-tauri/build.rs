@@ -11,7 +11,10 @@ fn main() {
             .output()
             .expect("run xcrun clang");
         let dir = String::from_utf8(out.stdout).expect("clang resource dir is UTF-8");
-        println!("cargo:rustc-link-arg={}/lib/darwin/libclang_rt.osx.a", dir.trim());
+        println!(
+            "cargo:rustc-link-arg={}/lib/darwin/libclang_rt.osx.a",
+            dir.trim()
+        );
     }
     tauri_build::build()
 }
