@@ -204,7 +204,19 @@ jobs:
 
           if [ "$RUNNER_OS" = "macOS" ]; then
             if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-              for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do export_if_set "$v"; done
+              # Import the certificate here: Tauri's own import (APPLE_CERTIFICATE) only accepts
+              # Apple-issued certificate names, not a self-signed one.
+              keychain="$RUNNER_TEMP/signing.keychain-db"
+              keychain_password="$(openssl rand -hex 16)"
+              printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+              security create-keychain -p "$keychain_password" "$keychain"
+              security set-keychain-settings -lut 21600 "$keychain"
+              security unlock-keychain -p "$keychain_password" "$keychain"
+              security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+              rm -f "$RUNNER_TEMP/cert.p12"
+              security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+              security list-keychains -d user -s "$keychain" login.keychain-db
+              export_if_set APPLE_SIGNING_IDENTITY
               echo "macOS: signing with the configured identity"
               if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_PRIVATE_KEY" ]; then
                 key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
@@ -295,6 +307,7 @@ jobs:
             echo "$v=" >> "$GITHUB_ENV"
           done
           rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
       - name: Windows portable zip (for Scoop)
         if: runner.os == 'Windows'
