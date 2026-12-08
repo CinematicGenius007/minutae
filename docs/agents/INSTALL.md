@@ -21,12 +21,10 @@ Each release's notes link their own copy. Otherwise use `main`.
 
 ## 3. Pick the route
 
-No release has been published yet. Use [the source build guide](../install/source.md) until release assets are available.
-
 | Machine | Route | Follow |
 |---|---|---|
-| macOS 13+, arm64 or x86_64 | `install.sh` by default, Homebrew once the tap is available, or manual DMG | [docs/install/macos.md](../install/macos.md) |
-| Windows 10/11 x64 | Scoop when available, otherwise `install.ps1` | [docs/install/windows.md](../install/windows.md) |
+| macOS 13+, arm64 or x86_64 | `install.sh` by default, Homebrew, or manual DMG | [docs/install/macos.md](../install/macos.md) |
+| Windows 10/11 x64 | Scoop if installed, otherwise `install.ps1` | [docs/install/windows.md](../install/windows.md) |
 | Linux x86_64 | `install.sh` | [docs/install/linux.md](../install/linux.md) |
 | Linux arm64, or the person wants a build from code | from source | [docs/install/source.md](../install/source.md) |
 | Already installed | update through the **same** channel it came from | Use `brew upgrade --cask minutae`, `scoop update minutae`, the original install script, or `git pull` and rebuild, as appropriate |

@@ -10,36 +10,34 @@ A meeting recorder and dictation app that runs on your computer. It writes plain
 
 ## Install
 
-No release has been published yet. [Build from source](https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md) to install today.
-
-**Source, macOS / Linux (works today):**
-
-```sh
-git clone https://github.com/CinematicGenius007/minutae && cd minutae && sh scripts/install.sh --from-source
-```
-
-**Source, Windows (works today):**
-
-```powershell
-git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build
-```
-
-**Ask your agent (it builds from source until the first release):**
-
-```text
-Install Minutae for me. Follow docs/agents/INSTALL.md in github.com/CinematicGenius007/minutae
-```
-
-**macOS / Linux (works from the first release):**
+**macOS / Linux:**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh
 ```
 
-**Windows (works from the first release):**
+**Windows:**
 
 ```powershell
 scoop install https://github.com/CinematicGenius007/minutae/releases/latest/download/minutae.json
+```
+
+**Ask your agent:**
+
+```text
+Install Minutae for me. Follow docs/agents/INSTALL.md in github.com/CinematicGenius007/minutae
+```
+
+**From source, macOS / Linux:**
+
+```sh
+git clone https://github.com/CinematicGenius007/minutae && cd minutae && sh scripts/install.sh --from-source
+```
+
+**From source, Windows:**
+
+```powershell
+git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build
 ```
 
 ## 00:04 — It asks first.

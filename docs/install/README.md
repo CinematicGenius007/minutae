@@ -2,8 +2,6 @@
 
 Minutae is free and open source. Installing, updating and building it costs nothing.
 
-No release has been published yet. Use the [source build guide](source.md) to install today.
-
 | You have | Install with | Guide |
 |---|---|---|
 | macOS 13+ (Apple silicon or Intel) | Shell script, then Homebrew or manual DMG | [macos.md](macos.md) |

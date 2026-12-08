@@ -11,22 +11,6 @@ This page summarizes how a coding agent installs, updates, verifies, or removes 
 
 ## 2. Install
 
-**No release has been published yet.** Build from source today, following [`docs/install/source.md`](https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md). It needs Rust (stable), Bun 1.4+, cmake and, per platform, the other tools listed there. If a tool needs administrator rights to install (for example the Linux packages), give the user the command to run.
-
-- **macOS 13+ or Linux (x86_64 or arm64):**
-  ```sh
-  git clone https://github.com/CinematicGenius007/minutae && cd minutae && sh scripts/install.sh --from-source
-  ```
-- **Windows 10/11:**
-  ```powershell
-  git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build
-  ```
-  The installer is in `target\release\bundle\nsis\`.
-
-### From the first release
-
-These routes work only once release assets exist.
-
 - **macOS 13+ (arm64 or x86_64) or Linux x86_64:**
   ```sh
   curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh
@@ -40,7 +24,21 @@ These routes work only once release assets exist.
   ```powershell
   irm https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.ps1 | iex
   ```
-- **Linux arm64** always builds from source.
+- **Linux arm64** always builds from source (below).
+
+### From source
+
+To build instead, follow [`docs/install/source.md`](https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md). It needs Rust (stable), Bun 1.4+, cmake and, per platform, the other tools listed there. If a tool needs administrator rights to install (for example the Linux packages), give the user the command to run.
+
+- **macOS 13+ or Linux (x86_64 or arm64):**
+  ```sh
+  git clone https://github.com/CinematicGenius007/minutae && cd minutae && sh scripts/install.sh --from-source
+  ```
+- **Windows 10/11:**
+  ```powershell
+  git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build
+  ```
+  The installer is in `target\release\bundle\nsis\`.
 
 ## 3. Update
 

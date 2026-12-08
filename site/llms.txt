@@ -1,6 +1,6 @@
 # Minutae
 
-> A local-first meeting recorder and dictation app that runs on your computer and writes plain Markdown. Free, MIT-licensed, open source, no account. No release is published yet; build it from source.
+> A local-first meeting recorder and dictation app that runs on your computer and writes plain Markdown. Free, MIT-licensed, open source, no account. Install from the latest GitHub release or build from source.
 
 ## What it does
 
@@ -30,7 +30,19 @@ Data folders (untouched by installs, updates, or uninstalls):
 
 ## Install
 
-No release has been published yet. Today Minutae is installed by building it from source, which needs Rust, Bun and cmake (see the [source build guide](https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md)).
+macOS 13+ and Linux x86_64:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh
+```
+
+Windows 10/11 (x64, via Scoop):
+
+```powershell
+scoop install https://github.com/CinematicGenius007/minutae/releases/latest/download/minutae.json
+```
+
+To build from source instead, you need Rust, Bun and cmake (see the [source build guide](https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md)).
 
 macOS 13+ and Linux (x86_64 and arm64):
 
@@ -42,20 +54,6 @@ Windows 10/11 (PowerShell). The installer is written to `target\release\bundle\n
 
 ```powershell
 git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build
-```
-
-The two commands below work only after the first release is published.
-
-macOS 13+ and Linux x86_64:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh
-```
-
-Windows 10/11 (x64, via Scoop):
-
-```powershell
-scoop install https://github.com/CinematicGenius007/minutae/releases/latest/download/minutae.json
 ```
 
 ## Links

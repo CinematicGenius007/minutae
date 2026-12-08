@@ -2,8 +2,6 @@
 
 x86_64. Tested on Ubuntu 22.04+ and Fedora; any distro with WebKitGTK 4.1 should work. Needs PulseAudio or PipeWire (with its Pulse layer) for meeting audio.
 
-Release installs become available once the first release is published. For now, see [Build from source](source.md).
-
 ## Install or update
 
 ```sh
