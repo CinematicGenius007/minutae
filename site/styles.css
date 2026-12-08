@@ -654,8 +654,7 @@ svg {
 /* Install */
 
 .install-row {
-  /* 22 + the 26 px note keeps the section at its drawn height. */
-  padding-block: 36px 22px;
+  padding-block: 36px 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -746,7 +745,6 @@ svg {
   align-items: flex-end;
   gap: 4px;
   flex-shrink: 0;
-  margin-bottom: 26px; /* stays centred on the tabs and command, not the note */
   font-size: 12px;
   line-height: 18px;
   color: var(--muted);

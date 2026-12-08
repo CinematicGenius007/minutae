@@ -97,7 +97,8 @@
           "priceCurrency": "USD"
         },
         "codeRepository": "https://github.com/CinematicGenius007/minutae",
-        "installUrl": "https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md"
+        "installUrl": "https://github.com/CinematicGenius007/minutae/tree/main/docs/install",
+        "downloadUrl": "https://github.com/CinematicGenius007/minutae/releases"
       }
     </script>
     <script type="module" src="./js/main.js"></script>
@@ -251,7 +252,7 @@ roadmap today.</p>
           on the roadmap today.
         </p>
 
-        <div class="install-row page" id="install">
+        <div class="install-row page" id="install" data-released>
           <div class="install-control mono">
             <div class="install-tabs" role="tablist" aria-label="Install method">
               <button
@@ -259,10 +260,9 @@ roadmap today.</p>
                 class="install-tab"
                 role="tab"
                 id="tab-unix"
-                aria-selected="false"
+                aria-selected="true"
                 aria-controls="install-panel"
-                tabindex="-1"
-                data-note="note-release"
+                tabindex="0"
                 data-command="curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh"
               >
                 macOS / Linux
@@ -275,7 +275,6 @@ roadmap today.</p>
                 aria-selected="false"
                 aria-controls="install-panel"
                 tabindex="-1"
-                data-note="note-release"
                 data-command="scoop install https://github.com/CinematicGenius007/minutae/releases/latest/download/minutae.json"
               >
                 Windows
@@ -285,9 +284,9 @@ roadmap today.</p>
                 class="install-tab"
                 role="tab"
                 id="tab-source"
-                aria-selected="true"
+                aria-selected="false"
                 aria-controls="install-panel"
-                tabindex="0"
+                tabindex="-1"
                 data-note="note-source"
                 data-command="git clone https://github.com/CinematicGenius007/minutae &amp;&amp; cd minutae &amp;&amp; sh scripts/install.sh --from-source"
                 data-command-windows="git clone https://github.com/CinematicGenius007/minutae; cd minutae; bun install; bun run build"
@@ -302,7 +301,6 @@ roadmap today.</p>
                 aria-selected="false"
                 aria-controls="install-panel"
                 tabindex="-1"
-                data-note="note-agent"
                 data-command="Install Minutae for me. Follow docs/agents/INSTALL.md in github.com/CinematicGenius007/minutae"
                 data-no-prompt
               >
@@ -310,22 +308,15 @@ roadmap today.</p>
               </button>
             </div>
 
-            <div id="install-panel" role="tabpanel" aria-labelledby="tab-source">
+            <div id="install-panel" role="tabpanel" aria-labelledby="tab-unix">
               <div class="install-box">
                 <span class="install-prompt" aria-hidden="true">$</span>
-                <code class="install-command" tabindex="0">git clone https://github.com/CinematicGenius007/minutae &amp;&amp; cd minutae &amp;&amp; sh scripts/install.sh --from-source</code>
+                <code class="install-command" tabindex="0">curl -fsSL https://raw.githubusercontent.com/CinematicGenius007/minutae/main/scripts/install.sh | sh</code>
                 <button type="button" class="btn btn-primary copy-btn">copy</button>
               </div>
-              <!-- Release notes go away with the first release: see site/README.md. -->
-              <p class="install-note" id="note-release" hidden>
-                Works from the first release. Today, build from source.
-              </p>
-              <p class="install-note" id="note-source">
-                Works today on macOS and Linux. Windows:
+              <p class="install-note" id="note-source" hidden>
+                For macOS and Linux. Windows:
                 <a href="https://github.com/CinematicGenius007/minutae/blob/main/docs/install/source.md" target="_blank" rel="noopener noreferrer">source guide</a>.
-              </p>
-              <p class="install-note" id="note-agent" hidden>
-                Works today: until the first release, your agent builds from source.
               </p>
             </div>
           </div>

@@ -4,7 +4,7 @@ Minutae is a local-first meeting recorder, transcriber and dictation app for mac
 
 ## Install
 
-No release has been published yet. [Build from source](docs/install/source.md) to try Minutae today. The [install guides](docs/install/README.md) cover release downloads, package managers and updates for each platform.
+Get the [latest release](https://github.com/CinematicGenius007/minutae/releases/latest). The [install guides](docs/install/README.md) cover release downloads, package managers and updates for each platform.
 
 If you're an AI agent installing or updating Minutae for someone, follow the [agent install guide](docs/agents/INSTALL.md).
 

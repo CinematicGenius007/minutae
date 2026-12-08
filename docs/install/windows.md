@@ -2,8 +2,6 @@
 
 Needs Windows 10 or 11 (x64) and Microsoft Edge WebView2. The setup EXE uses Microsoft's bootstrapper if WebView2 needs to be installed.
 
-Release installs become available once the first release is published. For now, see [Build from source](source.md).
-
 ## 1. Install with Scoop
 
 If you already have [Scoop](https://scoop.sh), run this from your normal PowerShell window:

@@ -2,8 +2,6 @@
 
 Needs macOS 13 or later on Apple silicon or Intel. Minutae uses a Core Audio process tap for meeting audio on macOS 14.4 and later and ScreenCaptureKit audio on macOS 13.0–14.3.
 
-Release installs become available once the first release is published. For now, see [Build from source](source.md).
-
 ## 1. Install with the shell script
 
 ```sh
@@ -16,7 +14,7 @@ To update, quit Minutae and rerun the command. If the release includes updater s
 
 ## 2. Install with Homebrew
 
-This route becomes available when the maintainers publish the cask to their tap. With Homebrew 7.0.16 or later, run:
+With Homebrew 7.0.16 or later, run:
 
 ```sh
 brew tap CinematicGenius007/tap

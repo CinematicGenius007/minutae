@@ -42,15 +42,6 @@ When editing:
 - Fonts are subsetted. A character the page has not used before needs a new subset (`pyftsubset` from the `@fontsource-variable/*` packages; the arrows in `geist-mono-symbols.woff2` come from the `geist` npm package, which has them). No Geist font has `⌥`, so the system draws it.
 - Red (`--onair`) is only for something recording or listening.
 
-## When the first release is published
-
-1. `index.html`, install block: add `data-released` to `<div id="install">`. The closer then copies the release command.
-2. Same block: move `aria-selected="true"` and `tabindex="0"` from `#tab-source` to `#tab-unix` (give the others `false` and `-1`), set `aria-labelledby="tab-unix"` on `#install-panel`, and put the unix `data-command` inside `.install-command`.
-3. Delete `<p id="note-release">` and the `data-note="note-release"` attributes; reword `#note-agent` (or delete it the same way). Keep `#note-source`, without "today". The release tabs then have no note, so give the install row its drawn spacing back in `styles.css`: `.install-row` bottom padding `48px`, no `margin-bottom` on `.install-meta`.
-4. JSON-LD: add `"downloadUrl": "https://github.com/CinematicGenius007/minutae/releases"` and point `installUrl` at `docs/install`.
-5. `llms.txt`, `agents.md`, `index.md`: remove "No release has been published yet" and lead with the release commands. Check `docs/agents/INSTALL.md` first; it wins.
-6. `js/install.js` needs no change: a tab without `data-note` hides every note.
-
 ## Deploying to Vercel
 
 Create a project with **Root Directory** `site/`, no framework preset and no build command. `ignoreCommand` skips a build only when git can show that `site/` is unchanged since the previous deployment; otherwise it builds.
