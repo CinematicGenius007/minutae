@@ -344,7 +344,9 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          mkdir assets && cd assets
+          # Outside the checkout: the repo has its own assets/ folder.
+          mkdir "$RUNNER_TEMP/release-files"
+          cd "$RUNNER_TEMP/release-files"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "*.dmg" --pattern "*.exe" --pattern "*.msi" --pattern "*-portable.zip" \
             --pattern "*.AppImage" --pattern "*.deb" --pattern "*.rpm"
