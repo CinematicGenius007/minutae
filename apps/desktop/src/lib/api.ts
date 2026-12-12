@@ -5,7 +5,7 @@
 import type {
   Answer, AppSettings, ApiProvider, CaptionLine, DayGroup, DiarizeModelInfo, Dictation, DictationStats,
   HudState, InputDevice, LevelFrame, MeetingDetail, Moment, ModelInfo, Permissions, PlatformInfo, Progress,
-  ProviderStatus, RecordingState, SearchHit, SearchKind, ShortcutStatus, StorageUsage, UsageMonth, Uuid, WhisperModel, Route,
+  ProviderStatus, RecordingState, SearchHit, SearchKind, ShortcutStatus, StorageUsage, UsageMonth, Uuid, WhisperModel, Route, TranscribeAgainOptions,
   AppMatcher, DictationApp, DictationAppRule, DictationShapeOptions, ShapeEdits, ShapePreset,
   Meeting, LegacyScan, ImportProgress, ImportFinished, UpdateStatus,
   ActionChangeResult, SavedActionItem, ActionItemInput, MeetingContents, MeetingDeletion, MeetingPart, MeetingWaveform,
@@ -85,6 +85,7 @@ export const api = {
   editActionItem: (id: Uuid, itemId: Uuid, item: ActionItemInput) => call<SavedActionItem>("edit_action_item", { id, itemId, item }),
   deleteActionItem: (id: Uuid, itemId: Uuid) => call<ActionChangeResult>("delete_action_item", { id, itemId }),
   summarizeAgain: (id: Uuid) => call<void>("summarize_again", { id }),
+  transcribeAgain: (id: Uuid, options: TranscribeAgainOptions) => call<void>("transcribe_again", { id, options }),
   /** Includes a notice when no Markdown export was found in known folders. */
   meetingContents: (id: Uuid) => call<MeetingContents>("meeting_contents", { id }),
   /** markdownNotice describes an absent export when Markdown was selected for deletion. */

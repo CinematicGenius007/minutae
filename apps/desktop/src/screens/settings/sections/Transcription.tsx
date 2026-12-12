@@ -23,44 +23,8 @@ import { errorText, useLoad } from "../../../hooks";
 import p from "../shared/page.module.css";
 import s from "../settings.module.css";
 import type { SectionProps } from "./types";
+import { LANGUAGE_OPTIONS, MODEL_COPY, SYSTEM_LANGUAGE } from "../../../lib/speech";
 
-const MODEL_COPY: Record<WhisperModel, { name: string; desc: string }> = {
-  tiny: { name: "Tiny", desc: "Fastest. Fine for short, clear calls." },
-  base: { name: "Base", desc: "Good balance for most laptops." },
-  small: { name: "Small", desc: "Recommended. Handles accents and crosstalk well." },
-  medium: { name: "Medium", desc: "Most accurate. Needs 16 GB memory." },
-};
-
-/** The computer's language, named in its own locale ("English"). Unset `language` follows it. */
-function systemLanguageName(): string | null {
-  const code = navigator.language?.split("-")[0];
-  if (!code) return null;
-  try {
-    return new Intl.DisplayNames([navigator.language], { type: "language" }).of(code) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-const SYSTEM = "system";
-const SYSTEM_NAME = systemLanguageName();
-
-const LANGUAGES = [
-  { value: SYSTEM, label: SYSTEM_NAME ? `Same as this computer (${SYSTEM_NAME})` : "Same as this computer" },
-  { value: "auto", label: "Detect for each recording" },
-  "separator" as const,
-  { value: "en", label: "English" },
-  { value: "es", label: "Spanish" },
-  { value: "fr", label: "French" },
-  { value: "de", label: "German" },
-  { value: "it", label: "Italian" },
-  { value: "pt", label: "Portuguese" },
-  { value: "nl", label: "Dutch" },
-  { value: "hi", label: "Hindi" },
-  { value: "ja", label: "Japanese" },
-  { value: "ko", label: "Korean" },
-  { value: "zh", label: "Chinese" },
-];
 
 export function TranscriptionSection({ settings, update }: SectionProps) {
   const platform = usePlatform();
@@ -204,9 +168,9 @@ export function TranscriptionSection({ settings, update }: SectionProps) {
           control={
             <Select
               id="s-language"
-              options={LANGUAGES}
-              value={settings.language ?? SYSTEM}
-              onValueChange={(v) => update({ language: v === SYSTEM ? null : v })}
+              options={LANGUAGE_OPTIONS}
+              value={settings.language ?? SYSTEM_LANGUAGE}
+              onValueChange={(v) => update({ language: v === SYSTEM_LANGUAGE ? null : v })}
             />
           }
         />

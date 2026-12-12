@@ -62,6 +62,16 @@ const SHOTS: Shot[] = [
   { name: "detail", route: `/meetings/${MEETING}`, ready: "Share updated mockups" },
   { name: "detail-processing", route: `/meetings/${MEETING}`, query: "state=processing", ready: "Hiring loop" },
   { name: "detail-failed", route: `/meetings/${MEETING}`, query: "state=failed", ready: "Vendor call" },
+  {
+    name: "detail-transcribe-again",
+    route: `/meetings/${MEETING}`,
+    ready: "Share updated mockups",
+    act: async (page) => {
+      await page.getByRole("button", { name: "More meeting actions" }).click();
+      await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+      await expect(page.getByRole("dialog", { name: "Transcribe this meeting again?" })).toBeVisible();
+    },
+  },
   { name: "dictate", route: "/dictate", ready: "Running ten minutes late" },
   { name: "dictate-empty", route: "/dictate", query: "state=empty" },
   { name: "dictate-error", route: "/dictate", query: "dictations=error", ready: "Couldn't load your dictations." },
@@ -1562,4 +1572,30 @@ test("Dictate describes cursor insertion on X11", async ({ page }) => {
   await open(page, "light", "/dictate", "os=linux&session=x11");
   await settle(page);
   await expect(page.getByText("Speak anywhere · Types where your cursor is")).toBeVisible();
+});
+
+test("transcribe again: defaults to Settings, reruns, and returns focus", async ({ page }) => {
+  // resummarize=running keeps any rerun in progress, so the processing state can be checked.
+  await open(page, "light", `/meetings/${MEETING}`, "resummarize=running");
+  await settle(page, "Share updated mockups");
+  const more = page.getByRole("button", { name: "More meeting actions" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Transcribe this meeting again?" });
+  await expect(dialog.getByRole("combobox", { name: "Language" })).toHaveText(/^As in Settings/);
+  await expect(dialog.getByRole("combobox", { name: "Speech model" })).toHaveText(/^As in Settings/);
+  await expect(dialog.getByRole("checkbox", { name: "Write the summary again" })).toBeChecked();
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await more.click();
+  await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+  await dialog.getByRole("combobox", { name: "Language" }).click();
+  await page.getByRole("option", { name: "Detect from speech" }).click();
+  await dialog.getByRole("button", { name: "Transcribe again" }).click();
+  // Rerunning: the meeting shows as processing and the menu is gone until it ends.
+  await expect(more).toHaveCount(0);
+  await expect(page.getByText(/Transcribing/).first()).toBeVisible();
 });

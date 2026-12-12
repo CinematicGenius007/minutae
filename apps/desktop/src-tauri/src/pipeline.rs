@@ -38,6 +38,14 @@ pub trait Host: Send + Sync + 'static {
     fn settings(&self) -> AppSettings;
     /// A loaded (or lazily loading) transcriber; `modelMissing` failure when not downloaded.
     fn transcriber(&self, model: WhisperModel) -> Result<Arc<dyn Transcriber>, Failure>;
+    /// Silero VAD model for silence skipping in meetings, fetched on first use; `None`
+    /// transcribes all the audio. It cut word errors on long recordings with quiet
+    /// stretches (13.4% to 6.3%) but not on short clips, so dictation doesn't use it.
+    fn vad_model(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + '_>> {
+        Box::pin(std::future::ready(None))
+    }
     /// `None` when the speaker models aren't downloaded.
     fn diarizer(&self) -> Option<Arc<dyn Diarizer>>;
     /// Offline echo canceller for the mic track (system track as reference).
@@ -47,6 +55,34 @@ pub trait Host: Send + Sync + 'static {
     fn summaries_dir(&self) -> PathBuf;
     fn meetings_changed(&self, id: MeetingId);
     fn summary_ready(&self, meeting: &Meeting);
+}
+
+/// "Transcribe again" choices, carried in the Transcribe job's payload. Missing
+/// fields mean "as in Settings"; an ordinary transcription has none.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TranscribeOverrides {
+    /// `"auto"` detects; a code forces it; `None` follows Settings.
+    pub language: Option<String>,
+    /// `None` follows Settings.
+    pub model: Option<minutae_core::WhisperModel>,
+    /// `Some(false)` keeps the current summary; `None` writes one as usual.
+    pub summarize: Option<bool>,
+}
+
+impl TranscribeOverrides {
+    pub fn from_payload(payload: &serde_json::Value) -> Self {
+        serde_json::from_value(payload.clone()).unwrap_or_default()
+    }
+
+    /// The language whisper gets: an override wins over Settings.
+    pub fn language(&self, settings: &AppSettings) -> Option<String> {
+        match self.language.as_deref().map(str::trim) {
+            Some("auto") => None,
+            Some(code) if !code.is_empty() => Some(code.to_string()),
+            _ => settings.transcription_language(),
+        }
+    }
 }
 
 pub struct PipelineHandler {
@@ -77,8 +113,13 @@ impl JobHandler for PipelineHandler {
             return Ok(());
         }
         let r = match job.kind {
-            JobKind::Transcribe => transcribe(&*self.host, &ctx, id).await,
-            JobKind::Diarize => diarize(&*self.host, &ctx, id).await,
+            JobKind::Transcribe => {
+                let overrides = TranscribeOverrides::from_payload(&job.payload);
+                transcribe(&*self.host, &ctx, id, &overrides).await
+            }
+            JobKind::Diarize => {
+                diarize(&*self.host, &ctx, id, job.payload["summarize"] != false).await
+            }
             JobKind::Summarize => {
                 summarize_step(&*self.host, &ctx, id, job.payload["refresh"] == true).await
             }
@@ -132,7 +173,12 @@ fn cancelled() -> Failure {
     }
 }
 
-async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<(), Failure> {
+async fn transcribe(
+    host: &dyn Host,
+    ctx: &JobContext,
+    id: MeetingId,
+    overrides: &TranscribeOverrides,
+) -> Result<(), Failure> {
     let stage_started = std::time::Instant::now();
     let store = ctx.store().clone();
     let settings = host.settings();
@@ -170,7 +216,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
             fix: None,
         });
     }
-    let transcriber = host.transcriber(settings.whisper_model)?;
+    let transcriber = host.transcriber(overrides.model.unwrap_or(settings.whisper_model))?;
     // Without headphones the mic also hears the others through the speakers: clean it
     // first so they aren't transcribed twice (as "You" and as "Them").
     let mut files = files;
@@ -193,8 +239,9 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         .await
         .map_err(store_failure)?;
     let opts = TranscribeOptions {
-        language: settings.transcription_language(),
+        language: overrides.language(&settings),
         cancel: Some(cancel.clone()),
+        vad_model: host.vad_model().await,
         ..Default::default()
     }
     .with_vocabulary(&vocabulary);
@@ -276,13 +323,14 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
     }
     tracing::info!(name: "meeting.transcript_done", stage = "meeting.transcript_done", meeting_id = %id, duration_ms = stage_started.elapsed().as_millis() as u64, since_stop_ms = stopped_at.map(|stop| (Utc::now() - stop).num_milliseconds().max(0)));
     ctx.progress(Stage::Transcribing, 1.0, None);
-    ctx.enqueue(minutae_jobs::NewJob::new(
-        JobKind::Diarize,
-        json!({}),
-        Some(id),
-    ))
-    .await
-    .map_err(|e| internal(&e.to_string()))?;
+    let next = if overrides.summarize == Some(false) {
+        json!({"summarize": false})
+    } else {
+        json!({})
+    };
+    ctx.enqueue(minutae_jobs::NewJob::new(JobKind::Diarize, next, Some(id)))
+        .await
+        .map_err(|e| internal(&e.to_string()))?;
     Ok(())
 }
 
@@ -368,7 +416,13 @@ async fn echo_cancel(
     Ok(ran.then_some(clean))
 }
 
-async fn diarize(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<(), Failure> {
+/// `summarize: false` ("Transcribe again" keeping the summary) skips to indexing.
+async fn diarize(
+    host: &dyn Host,
+    ctx: &JobContext,
+    id: MeetingId,
+    summarize: bool,
+) -> Result<(), Failure> {
     let store = ctx.store().clone();
     let settings = host.settings();
     ctx.progress(Stage::Diarizing, 0.0, None);
@@ -417,13 +471,14 @@ async fn diarize(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<(),
         .await
         .map_err(store_failure)?;
     ctx.progress(Stage::Diarizing, 1.0, None);
-    ctx.enqueue(minutae_jobs::NewJob::new(
-        JobKind::Summarize,
-        json!({}),
-        Some(id),
-    ))
-    .await
-    .map_err(|e| internal(&e.to_string()))?;
+    let next = if summarize {
+        JobKind::Summarize
+    } else {
+        JobKind::Index
+    };
+    ctx.enqueue(minutae_jobs::NewJob::new(next, json!({}), Some(id)))
+        .await
+        .map_err(|e| internal(&e.to_string()))?;
     Ok(())
 }
 
@@ -823,6 +878,10 @@ mod tests {
         override_transcriber: Mutex<Option<Arc<dyn Transcriber>>>,
         echo: Mutex<Arc<dyn EchoCanceller>>,
         echo_mode: Mutex<EchoCancelMode>,
+        /// Models the pipeline asked for, in order.
+        models: Mutex<Vec<WhisperModel>>,
+        /// What `vad_model` hands out.
+        vad: Mutex<Option<PathBuf>>,
     }
 
     /// Fake transcriber that remembers which files it was asked to read.
@@ -830,6 +889,8 @@ mod tests {
     struct PathSpy {
         inner: FakeTranscriber,
         paths: Mutex<Vec<PathBuf>>,
+        languages: Mutex<Vec<Option<String>>>,
+        vads: Mutex<Vec<Option<PathBuf>>>,
     }
 
     impl Transcriber for PathSpy {
@@ -844,6 +905,8 @@ mod tests {
             progress: Option<ProgressFn>,
         ) -> minutae_asr::Result<Vec<Segment>> {
             self.paths.lock().unwrap().push(wav_path.to_path_buf());
+            self.languages.lock().unwrap().push(opts.language.clone());
+            self.vads.lock().unwrap().push(opts.vad_model.clone());
             let samples = minutae_asr::read_wav_16k_mono(wav_path)?;
             self.transcribe_samples(&samples, track, opts, progress)
         }
@@ -911,7 +974,14 @@ mod tests {
                 ..Default::default()
             }
         }
+        fn vad_model(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + '_>>
+        {
+            Box::pin(std::future::ready(self.vad.lock().unwrap().clone()))
+        }
         fn transcriber(&self, model: WhisperModel) -> Result<Arc<dyn Transcriber>, Failure> {
+            self.models.lock().unwrap().push(model);
             if let Some(t) = self.override_transcriber.lock().unwrap().clone() {
                 return Ok(t);
             }
@@ -1038,6 +1108,8 @@ mod tests {
             override_transcriber: Mutex::new(None),
             echo: Mutex::new(Arc::new(FakeEchoCanceller::ran(24.0))),
             echo_mode: Mutex::new(EchoCancelMode::Auto),
+            models: Mutex::new(vec![]),
+            vad: Mutex::new(None),
         });
         let runner = JobRunner::new(store.clone(), handlers(host.clone()));
         runner.start().await.unwrap();
@@ -1186,6 +1258,95 @@ mod tests {
             1
         );
         runner.shutdown().await;
+    }
+
+    #[test]
+    fn transcribe_overrides_fall_back_to_settings() {
+        let settings = AppSettings {
+            language: Some("de".into()),
+            ..Default::default()
+        };
+        let none = TranscribeOverrides::from_payload(&json!({}));
+        assert_eq!(none, TranscribeOverrides::default());
+        assert_eq!(none.language(&settings).as_deref(), Some("de"));
+        let auto = TranscribeOverrides::from_payload(&json!({"language": "auto"}));
+        assert_eq!(auto.language(&settings), None);
+        let hi = TranscribeOverrides::from_payload(
+            &json!({"language": "hi", "model": "medium", "summarize": false}),
+        );
+        assert_eq!(hi.language(&settings).as_deref(), Some("hi"));
+        assert_eq!(hi.model, Some(WhisperModel::Medium));
+        assert_eq!(hi.summarize, Some(false));
+        // Garbage in an old payload never breaks a transcription.
+        assert_eq!(
+            TranscribeOverrides::from_payload(&json!({"model": 3})),
+            TranscribeOverrides::default()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transcribe_again_uses_the_choices_and_can_keep_the_summary() {
+        let (store, runner, host, id, _dir) = setup(Ok(SUMMARY_JSON.into()), false).await;
+        let spy = Arc::new(PathSpy::default());
+        *host.override_transcriber.lock().unwrap() = Some(spy.clone());
+        runner
+            .enqueue(JobKind::Transcribe, json!({}), Some(id))
+            .await
+            .unwrap();
+        wait_status(&store, id, MeetingStatus::Done).await;
+        let summary = store.get_summary(id).unwrap().expect("first summary");
+
+        store
+            .set_meeting_status(id, MeetingStatus::Processing, None)
+            .unwrap();
+        runner
+            .enqueue(
+                JobKind::Transcribe,
+                json!({"language": "hi", "model": "medium", "summarize": false}),
+                Some(id),
+            )
+            .await
+            .unwrap();
+        wait_status(&store, id, MeetingStatus::Done).await;
+        runner.shutdown().await;
+
+        let models = host.models.lock().unwrap().clone();
+        assert_eq!(models, vec![WhisperModel::Small, WhisperModel::Medium]);
+        let languages = spy.languages.lock().unwrap().clone();
+        assert_eq!(languages.last().cloned().flatten().as_deref(), Some("hi"));
+        assert_eq!(
+            store.get_summary(id).unwrap(),
+            Some(summary),
+            "summary kept"
+        );
+        let summaries = store
+            .jobs_for_meeting(id)
+            .unwrap()
+            .iter()
+            .filter(|j| j.kind == JobKind::Summarize)
+            .count();
+        assert_eq!(summaries, 1);
+        assert!(store.get_transcript(id).unwrap().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn meetings_use_the_vad_model_when_there_is_one() {
+        let (store, runner, host, id, _dir) = setup(Ok(SUMMARY_JSON.into()), false).await;
+        let spy = Arc::new(PathSpy::default());
+        *host.override_transcriber.lock().unwrap() = Some(spy.clone());
+        *host.vad.lock().unwrap() = Some(PathBuf::from("/models/ggml-silero.bin"));
+        runner
+            .enqueue(JobKind::Transcribe, json!({}), Some(id))
+            .await
+            .unwrap();
+        wait_status(&store, id, MeetingStatus::Done).await;
+        runner.shutdown().await;
+        let vads = spy.vads.lock().unwrap().clone();
+        assert!(!vads.is_empty());
+        assert!(
+            vads.iter()
+                .all(|v| v.as_deref() == Some(Path::new("/models/ggml-silero.bin")))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

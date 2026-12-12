@@ -441,6 +441,7 @@ pub fn run() {
             meeting_content::edit_action_item,
             meeting_content::delete_action_item,
             meeting_content::summarize_again,
+            meeting_content::transcribe_again,
             waveform::meeting_waveform_levels,
             recording::recording_discard_info,
             recording::discard_recording,
