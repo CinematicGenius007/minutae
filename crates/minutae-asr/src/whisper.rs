@@ -218,6 +218,21 @@ impl Transcriber for WhisperTranscriber {
             .create_state()
             .map_err(|e| AsrError::Whisper(e.to_string()))?;
 
+        // whisper.cpp detects the language from the first 30 s only. Recordings often
+        // open with silence, which it reads as a random language (Welsh, Norwegian…) and
+        // then decodes the whole hour in it. Detect from the most active 30 s instead.
+        let threads = opts
+            .threads
+            .map(|t| t.max(1) as i32)
+            .unwrap_or_else(default_threads);
+        let language: Option<String> = match opts.language.as_deref() {
+            Some(code) => Some(code.to_string()),
+            None if audio.len() > DETECT_WINDOW => {
+                detect_language(&mut state, audio, threads as usize)
+            }
+            None => None,
+        };
+
         let strategy = match opts.beam_size {
             Some(b) if b > 1 => SamplingStrategy::BeamSearch {
                 beam_size: b as i32,
@@ -226,12 +241,8 @@ impl Transcriber for WhisperTranscriber {
             _ => SamplingStrategy::Greedy { best_of: 1 },
         };
         let mut params = FullParams::new(strategy);
-        params.set_n_threads(
-            opts.threads
-                .map(|t| t.max(1) as i32)
-                .unwrap_or_else(default_threads),
-        );
-        params.set_language(Some(opts.language.as_deref().unwrap_or("auto")));
+        params.set_n_threads(threads);
+        params.set_language(Some(language.as_deref().unwrap_or("auto")));
         if let Some(prompt) = opts
             .initial_prompt
             .as_deref()
@@ -305,11 +316,86 @@ impl Transcriber for WhisperTranscriber {
                 speaker_id: None,
             });
         }
+        drop_repeat_loops(&mut out);
         if let Some(cb) = progress {
             cb(1.0);
         }
         Ok(out)
     }
+}
+
+/// 30 s at 16 kHz: whisper's detection window.
+const DETECT_WINDOW: usize = 30 * crate::TARGET_SAMPLE_RATE as usize;
+
+/// Language of the most active 30 s of `audio`, or `None` to let whisper decide.
+fn detect_language(
+    state: &mut whisper_rs::WhisperState,
+    audio: &[f32],
+    threads: usize,
+) -> Option<String> {
+    let start = busiest_window(audio, DETECT_WINDOW);
+    let window = &audio[start..(start + DETECT_WINDOW).min(audio.len())];
+    let detected = state
+        .pcm_to_mel(window, threads.max(1))
+        .and_then(|()| state.lang_detect(0, threads.max(1)));
+    match detected {
+        Ok((id, _)) => {
+            let code = whisper_rs::get_lang_str(id).map(str::to_owned);
+            tracing::info!(language = ?code, offset_s = start / crate::TARGET_SAMPLE_RATE as usize, "detected language");
+            code
+        }
+        Err(error) => {
+            tracing::warn!(%error, "language detection failed; whisper decides");
+            None
+        }
+    }
+}
+
+/// Start of the `window`-sample stretch with the most sound, in whole seconds. Sums
+/// per-second RMS (not energy) so one loud bang can't outweigh a minute of talk.
+fn busiest_window(audio: &[f32], window: usize) -> usize {
+    let second = crate::TARGET_SAMPLE_RATE as usize;
+    if audio.len() <= window {
+        return 0;
+    }
+    let rms: Vec<f32> = audio
+        .chunks(second)
+        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let span = window / second;
+    let last_start = (audio.len() - window) / second;
+    let mut sum: f32 = rms.iter().take(span).sum();
+    let (mut best, mut best_sum) = (0, sum);
+    for s in 1..=last_start {
+        sum += rms.get(s + span - 1).copied().unwrap_or(0.0) - rms[s - 1];
+        if sum > best_sum {
+            (best, best_sum) = (s, sum);
+        }
+    }
+    best * second
+}
+
+/// whisper sometimes gets stuck repeating one line ("Okay." every few seconds for an
+/// hour). Keep two in a row, drop the rest of the run.
+fn drop_repeat_loops(segments: &mut Vec<Segment>) {
+    fn key(text: &str) -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let mut run = 0usize;
+    let mut last = String::new();
+    segments.retain(|s| {
+        let k = key(&s.text);
+        if !k.is_empty() && k == last {
+            run += 1;
+        } else {
+            run = 1;
+            last = k;
+        }
+        run <= 2
+    });
 }
 
 #[cfg(test)]
@@ -321,6 +407,41 @@ mod tests {
         assert_eq!(short_clip_audio_ctx(16_000), 256); // floor
         assert_eq!(short_clip_audio_ctx(64_000), 264); // 4 s = 200 + margin
         assert_eq!(short_clip_audio_ctx(16_000 * 60), 1500); // capped at the full window
+    }
+
+    #[test]
+    fn busiest_window_skips_silent_openings() {
+        let sr = crate::TARGET_SAMPLE_RATE as usize;
+        // 60 s of silence, then 40 s of sound, then 20 s of silence.
+        let mut audio = vec![0.0f32; 60 * sr];
+        audio.extend(std::iter::repeat_n(0.3f32, 40 * sr));
+        audio.extend(std::iter::repeat_n(0.0f32, 20 * sr));
+        let start = busiest_window(&audio, DETECT_WINDOW);
+        assert!((60 * sr..=70 * sr).contains(&start), "start {start}");
+        // Short clips use the whole clip.
+        assert_eq!(busiest_window(&audio[..10 * sr], DETECT_WINDOW), 0);
+    }
+
+    #[test]
+    fn repeat_loops_keep_two() {
+        let seg = |t: &str| Segment {
+            start_ms: 0,
+            end_ms: 0,
+            text: t.into(),
+            track: Track::System,
+            speaker_id: None,
+        };
+        let mut s = vec![
+            seg("Okay."),
+            seg("okay"),
+            seg("Okay."),
+            seg("Okay!"),
+            seg("Next point."),
+            seg("Okay."),
+        ];
+        drop_repeat_loops(&mut s);
+        let texts: Vec<_> = s.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["Okay.", "okay", "Next point.", "Okay."]);
     }
 
     #[test]

@@ -90,7 +90,8 @@ pub struct AppSettings {
     // Transcription
     pub transcribe_where: TranscribeWhere,
     pub whisper_model: WhisperModel,
-    /// None = detect automatically.
+    /// Speech language. None = the computer's language (see
+    /// [`AppSettings::transcription_language`]); "auto" = detect for each recording.
     pub language: Option<String>,
     pub label_speakers: bool,
     /// Live captions while recording (needs a downloaded Whisper model; best effort).
@@ -175,6 +176,19 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The language code to give speech-to-text, or `None` to detect it.
+    ///
+    /// Unset follows the computer's language. Detection is opt-in ("auto") because it
+    /// misreads mixed-language talk: Hindi-English calls detect as Hindi and come out
+    /// as noise, while the same audio decoded as English reads well.
+    pub fn transcription_language(&self) -> Option<String> {
+        match self.language.as_deref().map(str::trim) {
+            Some("auto") => None,
+            Some(code) if !code.is_empty() => Some(code.to_string()),
+            _ => system_language(),
+        }
+    }
+
     pub fn dictation_shape(&self, preset: ShapePreset) -> Shape {
         self.dictation_shape_edits
             .get(&preset)
@@ -317,5 +331,74 @@ mod tests {
         assert_eq!(s.echo_cancellation, EchoCancelMode::Off);
         let v = serde_json::to_value(AppSettings::default()).unwrap();
         assert_eq!(v["echoCancellation"], "auto");
+    }
+}
+
+/// The computer's language as a speech-to-text code (`"en"` for en-IN), if supported.
+pub fn system_language() -> Option<String> {
+    sys_locale::get_locale().and_then(|l| speech_language_for_locale(&l))
+}
+
+/// Languages whisper can transcribe, as its codes.
+const SPEECH_LANGUAGES: &[&str] = &[
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
+    "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
+    "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
+    "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si",
+    "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln",
+    "ha", "ba", "jw", "su", "yue",
+];
+
+/// `"en-IN"`, `"en_US.UTF-8"`, `"zh-Hans-CN"` → whisper's code for that language.
+pub fn speech_language_for_locale(locale: &str) -> Option<String> {
+    let primary = locale
+        .split(['-', '_', '.', '@'])
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    let code = match primary.as_str() {
+        "nb" => "no",
+        "fil" => "tl",
+        "iw" => "he",
+        "in" => "id",
+        "jv" => "jw",
+        "c" | "posix" => return None,
+        other => other,
+    };
+    SPEECH_LANGUAGES.contains(&code).then(|| code.to_string())
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn locales_map_to_speech_codes() {
+        assert_eq!(speech_language_for_locale("en-IN").as_deref(), Some("en"));
+        assert_eq!(
+            speech_language_for_locale("en_US.UTF-8").as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            speech_language_for_locale("zh-Hans-CN").as_deref(),
+            Some("zh")
+        );
+        assert_eq!(speech_language_for_locale("nb-NO").as_deref(), Some("no"));
+        assert_eq!(speech_language_for_locale("C"), None);
+        assert_eq!(speech_language_for_locale("xx-YY"), None);
+    }
+
+    #[test]
+    fn explicit_and_auto_languages() {
+        let mut s = AppSettings {
+            language: Some("de".into()),
+            ..AppSettings::default()
+        };
+        assert_eq!(s.transcription_language().as_deref(), Some("de"));
+        s.language = Some("auto".into());
+        assert_eq!(s.transcription_language(), None);
+        s.language = None;
+        assert_eq!(s.transcription_language(), system_language());
     }
 }

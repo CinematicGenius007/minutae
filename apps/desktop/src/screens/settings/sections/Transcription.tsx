@@ -31,8 +31,23 @@ const MODEL_COPY: Record<WhisperModel, { name: string; desc: string }> = {
   medium: { name: "Medium", desc: "Most accurate. Needs 16 GB memory." },
 };
 
+/** The computer's language, named in its own locale ("English"). Unset `language` follows it. */
+function systemLanguageName(): string | null {
+  const code = navigator.language?.split("-")[0];
+  if (!code) return null;
+  try {
+    return new Intl.DisplayNames([navigator.language], { type: "language" }).of(code) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const SYSTEM = "system";
+const SYSTEM_NAME = systemLanguageName();
+
 const LANGUAGES = [
-  { value: "auto", label: "Detect automatically" },
+  { value: SYSTEM, label: SYSTEM_NAME ? `Same as this computer (${SYSTEM_NAME})` : "Same as this computer" },
+  { value: "auto", label: "Detect for each recording" },
   "separator" as const,
   { value: "en", label: "English" },
   { value: "es", label: "Spanish" },
@@ -185,13 +200,13 @@ export function TranscriptionSection({ settings, update }: SectionProps) {
         <SettingRow
           title="Language"
           htmlFor="s-language"
-          description="Pick one if calls are always in the same language. It's faster."
+          description="Calls that mix languages read best in the language most words are in. Detection can pick the wrong one."
           control={
             <Select
               id="s-language"
               options={LANGUAGES}
-              value={settings.language ?? "auto"}
-              onValueChange={(v) => update({ language: v === "auto" ? null : v })}
+              value={settings.language ?? SYSTEM}
+              onValueChange={(v) => update({ language: v === SYSTEM ? null : v })}
             />
           }
         />

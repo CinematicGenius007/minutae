@@ -193,10 +193,7 @@ async fn transcribe(host: &dyn Host, ctx: &JobContext, id: MeetingId) -> Result<
         .await
         .map_err(store_failure)?;
     let opts = TranscribeOptions {
-        language: settings
-            .language
-            .clone()
-            .filter(|l| !l.trim().is_empty() && l != "auto"),
+        language: settings.transcription_language(),
         cancel: Some(cancel.clone()),
         ..Default::default()
     }
