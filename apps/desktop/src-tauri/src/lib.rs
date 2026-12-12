@@ -7,6 +7,8 @@ pub mod dictation;
 mod dictation_sound;
 pub mod dto;
 mod history_edit;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod island;
 pub mod meeting_content;
 mod model_warmth;
 pub mod models;

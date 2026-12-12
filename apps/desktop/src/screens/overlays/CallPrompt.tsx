@@ -2,14 +2,19 @@
 // focus from the call app, so it has no key bindings or keycap hints; it is used with the pointer.
 // If accepting fails the backend posts a notification, so the prompt just hides.
 import { Button, Checkbox, localPhrase, usePlatform } from "@minutae/ui";
+import { Mic } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, events } from "../../lib/api";
 import s from "./overlays.module.css";
+import { useIsland } from "./useIsland";
 import { useTransparentWindow } from "./useTransparentWindow";
 
 export default function CallPromptWindow() {
   useTransparentWindow();
+  const island = useIsland();
   const platform = usePlatform();
+  // Island: every call grows a fresh island out of the notch.
+  const [shownFor, setShownFor] = useState(0);
   const [app, setApp] = useState<string | null>(null);
   const [visible, setVisible] = useState(true);
   const [always, setAlways] = useState(false);
@@ -27,6 +32,7 @@ export default function CallPromptWindow() {
         setAlways(false);
         setBusy(null);
         setVisible(true);
+        setShownFor((n) => n + 1);
       })
       .then(keep);
     void events.callEnded(() => setVisible(false)).then(keep);
@@ -58,14 +64,24 @@ export default function CallPromptWindow() {
       .finally(() => setBusy(null));
   }, [always]);
 
-  if (!visible) return null;
+  // In the island the card stays while it collapses; the app hides the window after.
+  if (!visible && !island) return null;
   const name = app ?? "An app";
 
   return (
-    <div className={s.promptStage} data-screen="prompt" data-ready="true">
-      <section className={s.card} role="dialog" aria-labelledby="prompt-title" aria-describedby="prompt-body">
+    <div className={island ? s.islandStage : s.promptStage} data-screen="prompt" data-ready="true">
+      <section
+        key={island ? shownFor : undefined}
+        className={island ? `${s.card} ${s.island} mn-night` : s.card}
+        data-leaving={island && !visible ? "" : undefined}
+        inert={island && !visible ? true : undefined}
+        role="dialog"
+        aria-labelledby="prompt-title"
+        aria-describedby="prompt-body"
+      >
         <div className={s.cardHead}>
-          <span className={s.liveDot} aria-hidden />
+          {/* Not red: nothing is being recorded yet (red means live). */}
+          <Mic className={s.micIcon} size={16} aria-hidden />
           <h1 id="prompt-title" className={s.cardTitle}>
             {name} is using your mic
           </h1>
@@ -78,7 +94,7 @@ export default function CallPromptWindow() {
           <Button className={s.grow} onClick={record} loading={busy === "record"}>
             Record
           </Button>
-          <Button variant="secondary" className={s.grow} onClick={dismiss} disabled={busy === "record"}>
+          <Button variant="secondary" className={`${s.grow} ${s.onRaised}`} onClick={dismiss} disabled={busy === "record"}>
             Not now
           </Button>
         </div>

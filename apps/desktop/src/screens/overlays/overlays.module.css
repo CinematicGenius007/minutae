@@ -33,14 +33,9 @@
   animation: card-in var(--t-slow);
 }
 .cardHead { display: flex; align-items: center; gap: 10px; }
-.liveDot {
-  flex-shrink: 0;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-full);
-  background: var(--onair);
-  animation: mn-pulse 1.6s ease-in-out infinite;
-}
+.micIcon { flex-shrink: 0; color: var(--muted); }
+/* A secondary button on a floating card: --line disappears on --raised in dark mode. */
+.card .onRaised { border-color: var(--line-strong); }
 .cardTitle {
   min-width: 0;
   font-size: var(--fs-body-sm);
@@ -63,5 +58,89 @@
 }
 @media (forced-colors: active) {
   .card { border: var(--hairline) solid CanvasText; }
-  .liveDot { forced-color-adjust: none; background: Highlight; }
+}
+
+/* ── macOS island ──────────────────────────────────────────────────────────
+   The window is flush with the top of the screen; the island is one black shape
+   that grows out of the camera notch (--notch-w × --notch-h, set by the app) and
+   collapses back into it. Without a notch it hangs from the menu bar. */
+.islandStage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 0 var(--s-7) var(--s-7);
+  background: transparent;
+  pointer-events: none;
+}
+.island {
+  --island-r: calc(var(--radius-md) * 2);
+  position: relative;
+  width: 100%;
+  padding-top: var(--notch-h);
+  border-radius: 0 0 var(--island-r) var(--island-r);
+  background: var(--island);
+  color: var(--ink);
+  box-shadow: var(--shadow-2);
+  animation: island-in var(--t-island) var(--ease-spring);
+}
+/* Concave shoulders where the island meets the top edge, like the notch's own. */
+.island::before,
+.island::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: var(--s-3);
+  height: var(--s-3);
+  background: radial-gradient(circle at 0 100%, transparent calc(var(--s-3) - 0.5px), var(--island) var(--s-3));
+}
+.island::before { left: calc(var(--s-3) * -1); }
+.island::after {
+  right: calc(var(--s-3) * -1);
+  background: radial-gradient(circle at 100% 100%, transparent calc(var(--s-3) - 0.5px), var(--island) var(--s-3));
+}
+.island[data-leaving] { animation: island-out 220ms cubic-bezier(.4,0,1,1) forwards; }
+.islandBody, .island.card > * { animation: island-content 260ms 120ms both ease-out; }
+.island[data-leaving] .islandBody,
+.island.card[data-leaving] > * { animation: island-content-out 120ms forwards ease-in; }
+
+/* The prompt card inside the island. */
+.island.card {
+  width: 100%;
+  padding: calc(var(--notch-h) + var(--s-4)) var(--s-6) var(--s-6);
+  gap: 14px;
+  pointer-events: auto;
+}
+/* The HUD pill inside the island: the island is the fill. */
+.islandHud { display: flex; justify-content: center; padding: var(--s-3) var(--s-4) var(--s-3); pointer-events: none; }
+.islandPill { background: transparent; box-shadow: none; max-width: 100%; }
+
+@keyframes island-in {
+  from {
+    clip-path: inset(0 calc(50% - var(--notch-w) / 2) calc(100% - var(--notch-h)) round 0 0 var(--s-4) var(--s-4));
+  }
+  to {
+    clip-path: inset(0 calc(var(--s-3) * -1) calc(var(--s-7) * -1) round 0 0 var(--island-r) var(--island-r));
+  }
+}
+@keyframes island-out {
+  from {
+    clip-path: inset(0 calc(var(--s-3) * -1) calc(var(--s-7) * -1) round 0 0 var(--island-r) var(--island-r));
+  }
+  to {
+    clip-path: inset(0 calc(50% - var(--notch-w) / 2) calc(100% - var(--notch-h)) round 0 0 var(--s-4) var(--s-4));
+    box-shadow: none;
+  }
+}
+@keyframes island-content { from { opacity: 0; transform: translateY(calc(var(--s-2) * -1)) scale(.98); } }
+@keyframes island-content-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .island, .islandBody, .island.card > * { animation: card-in var(--t-base); }
+  .island[data-leaving] { animation: island-fade-out 160ms forwards; }
+  .island[data-leaving] .islandBody, .island.card[data-leaving] > * { animation: none; }
+  @keyframes island-fade-out { to { opacity: 0; } }
+}
+@media (forced-colors: active) {
+  .island { border: var(--hairline) solid CanvasText; border-top: 0; }
 }

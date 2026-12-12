@@ -173,10 +173,7 @@ impl SpeechToText for WhisperStt {
         let opts = TranscribeOptions {
             cancel: Some(cancel),
             speech_gate: true,
-            language: settings
-                .language
-                .clone()
-                .filter(|l| !l.trim().is_empty() && l != "auto"),
+            language: settings.transcription_language(),
             ..Default::default()
         }
         .with_vocabulary(vocabulary);
@@ -547,8 +544,7 @@ impl HudClock {
         ) {
             self.interacting = false;
         }
-        let duration = matches!(hud, HudState::Inserted { .. } | HudState::Copied { .. })
-            .then_some(Duration::from_secs(6));
+        let duration = result_linger(hud);
         if self.interacting {
             self.remaining = duration;
             self.deadline = None;
@@ -572,6 +568,20 @@ impl HudClock {
         } else {
             self.deadline = self.remaining.take().map(|duration| now + duration);
         }
+    }
+}
+
+/// How long a result stays on screen. The text is already in place, so "Inserted" only
+/// confirms it and gets out of the way; "Copied" asks the user to paste, so it stays
+/// long enough to read.
+const INSERTED_LINGER: Duration = Duration::from_millis(1_500);
+const COPIED_LINGER: Duration = Duration::from_secs(4);
+
+fn result_linger(hud: &HudState) -> Option<Duration> {
+    match hud {
+        HudState::Inserted { .. } => Some(INSERTED_LINGER),
+        HudState::Copied { .. } => Some(COPIED_LINGER),
+        _ => None,
     }
 }
 
@@ -1127,20 +1137,22 @@ mod tests {
                 reason: minutae_dictation::CopyReason::NoTextField,
             },
         ] {
+            let linger = result_linger(&result).unwrap();
+            assert!(
+                linger <= Duration::from_secs(4),
+                "{result:?} lingers {linger:?}"
+            );
             let mut clock = HudClock::default();
             clock.set_state(&result);
-            assert_eq!(
-                clock.deadline,
-                Some(Instant::now() + Duration::from_secs(6))
-            );
-            tokio::time::advance(Duration::from_secs(2)).await;
+            assert_eq!(clock.deadline, Some(Instant::now() + linger));
+            tokio::time::advance(Duration::from_millis(500)).await;
             clock.interact(true);
             tokio::time::advance(Duration::from_secs(10)).await;
             assert_eq!(clock.deadline, None);
             clock.interact(false);
             assert_eq!(
                 clock.deadline,
-                Some(Instant::now() + Duration::from_secs(4))
+                Some(Instant::now() + linger - Duration::from_millis(500))
             );
             clock.set_state(&HudState::Error {
                 message: "No speech".into(),
@@ -1176,7 +1188,7 @@ mod tests {
             clock.set_state(&inserted);
             assert_eq!(
                 clock.deadline,
-                Some(Instant::now() + Duration::from_secs(6)),
+                Some(Instant::now() + INSERTED_LINGER),
                 "result after {next:?} must expire"
             );
         }

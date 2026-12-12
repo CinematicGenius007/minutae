@@ -236,14 +236,13 @@ export default function TrayPanelWindow() {
           <button type="button" className={s.footerRow} onClick={() => void api.openMain()}>
             <span className={s.footerStrong}>Open Minutae</span>
           </button>
-          <div className={s.footerRow}>
-            <button type="button" className={s.link} onClick={() => void api.openMain("/settings/general")}>
-              Settings…
-            </button>
-            <button type="button" className={s.linkMuted} onClick={() => void api.quitApp()}>
-              Quit
-            </button>
-          </div>
+          <button type="button" className={s.footerRow} onClick={() => void api.openMain("/settings/general")}>
+            <span className={s.footerItem}>Settings…</span>
+          </button>
+          <div className={s.footerRule} role="separator" />
+          <button type="button" className={s.footerRow} onClick={() => void api.quitApp()}>
+            <span className={s.footerItem}>Quit Minutae</span>
+          </button>
         </nav>
       </div>
     </div>

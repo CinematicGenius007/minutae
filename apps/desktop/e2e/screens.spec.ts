@@ -213,6 +213,9 @@ const SHOTS: Shot[] = [
   { name: "settings-general-update-scoop", route: "/settings/general", query: "update=available&channel=scoop", ready: "Updates" },
   { name: "onboarding", route: "/onboarding", ready: "Microphone" },
   { name: "prompt", route: "/prompt" },
+  // macOS: the prompt grows out of the camera notch (window flush with the top of the screen).
+  { name: "prompt-island", route: "/prompt", query: "os=macos&island=notch", viewport: { width: 420, height: 228 } },
+  { name: "prompt-island-bar", route: "/prompt", query: "os=macos&island=bar", viewport: { width: 420, height: 220 } },
   // macOS menu-bar panel: a 320 px window; the timer and level meters move every frame.
   { name: "tray", route: "/tray", viewport: TRAY_VIEWPORT, ready: "Hiring loop" },
   { name: "tray-empty", route: "/tray", query: "state=empty", viewport: TRAY_VIEWPORT },
@@ -294,6 +297,24 @@ for (const theme of THEMES) {
         await expect(page.getByRole(h.name === "error" ? "alert" : "status")).toBeVisible();
         if (h.name === "error") await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
         await expect(page).toHaveScreenshot(`hud-${h.name}-${theme}.png`);
+      });
+    }
+
+    for (const h of HUD_STATES.filter((x) => x.name === "listening" || x.name === "inserted")) {
+      test(`hud island ${h.name}`, async ({ page }) => {
+        await page.setViewportSize({ width: 440, height: 108 });
+        await open(page, theme, "/hud", "os=macos&island=notch");
+        await page.waitForFunction(() => "__minutaeMockEmit" in window);
+        await settle(page);
+        await page.evaluate((p) => {
+          const emit = (window as unknown as { __minutaeMockEmit: (e: string, p: unknown) => void }).__minutaeMockEmit;
+          if ((p as { state: string }).state === "listening") {
+            for (const level of [0.3, 0.8, 1, 0.5, 0.75]) emit("dictation://hud", { ...(p as object), level });
+          }
+          emit("dictation://hud", p);
+        }, h.payload);
+        await expect(page.getByRole("status")).toBeVisible();
+        await expect(page).toHaveScreenshot(`hud-island-${h.name}-${theme}.png`);
       });
     }
 
