@@ -6,16 +6,23 @@ import { useLoad } from "../../hooks";
 import { api, events } from "../../lib/api";
 import type { HudState } from "../../lib/types";
 import s from "./overlays.module.css";
+import { useIsland } from "./useIsland";
 import { useTransparentWindow } from "./useTransparentWindow";
 
 const BARS = 6;
 
 export default function HudWindow() {
   useTransparentWindow();
+  const island = useIsland();
   const [hud, setHud] = useState<HudState>({ state: "idle" });
+  // macOS island: each dictation grows a fresh island out of the notch, and on idle the
+  // last state stays on screen while the island collapses (the app hides the window after).
+  const [session, setSession] = useState(0);
   const [levels, setLevels] = useState<number[]>(() => Array(BARS).fill(0.15));
   const [elapsedMs, setElapsedMs] = useState(0);
   const startedAt = useRef<number | null>(null);
+  const lastShown = useRef<Exclude<HudState, { state: "idle" }> | null>(null);
+  const wasIdle = useRef(true);
   const [subscribed, setSubscribed] = useState(false);
   const [options] = useLoad(api.dictationShapeOptions);
 
@@ -25,6 +32,11 @@ export default function HudWindow() {
     void events
       .hud((next) => {
         setHud(next);
+        if (next.state !== "idle") {
+          if (wasIdle.current) setSession((n) => n + 1);
+          wasIdle.current = false;
+          lastShown.current = next;
+        } else wasIdle.current = true;
         if (next.state === "listening") {
           if (startedAt.current === null) {
             startedAt.current = Date.now();
@@ -64,33 +76,54 @@ export default function HudWindow() {
   const finish = interactive ? () => { void api.finishDictation().catch(console.error); } : undefined;
   const cancel = interactive ? () => { void api.dismissDictationHud().catch(console.error); } : undefined;
 
+  // Island: keep showing the last state while collapsing.
+  const view: HudState = island && hud.state === "idle" && lastShown.current ? lastShown.current : hud;
+  const pillClass = island ? s.islandPill : undefined;
+
+  const pill =
+    view.state === "idle" ? null : view.state === "listening" ? (
+      <HudPill
+        className={pillClass}
+        state="listening"
+        levels={levels}
+        elapsedMs={elapsedMs}
+        message={view.handsFree ? "Listening hands-free" : "Listening"}
+        onFinish={finish}
+        onCancel={cancel}
+        escHint
+      />
+    ) : view.state === "processing" ? (
+      <HudPill className={pillClass} state="processing" onCancel={cancel} escHint />
+    ) : view.state === "inserted" ? (
+      <HudPill className={pillClass} state="inserted" words={view.words} />
+    ) : view.state === "copied" ? (
+      <HudPill className={pillClass} state="copied" message={view.reason || "No text field · copied instead"} />
+    ) : (
+      <HudPill
+        className={pillClass}
+        state="error"
+        message={view.message}
+        onDismiss={options.data?.capabilities.hudInteractive
+          ? () => { void api.dismissDictationError().catch(console.error); }
+          : undefined}
+      />
+    );
+
+  const ready = String(subscribed && options.status !== "loading");
+  if (island) {
+    return (
+      <div className={s.islandStage} data-screen="hud" data-ready={ready}>
+        {pill ? (
+          <div key={session} className={`${s.island} mn-night`} data-leaving={hud.state === "idle" ? "" : undefined}>
+            <div className={`${s.islandBody} ${s.islandHud}`}>{pill}</div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   return (
-    <div className={s.hudStage} data-screen="hud" data-ready={String(subscribed && options.status !== "loading")}>
-      {hud.state === "idle" ? null : hud.state === "listening" ? (
-        <HudPill
-          state="listening"
-          levels={levels}
-          elapsedMs={elapsedMs}
-          message={hud.handsFree ? "Listening hands-free" : "Listening"}
-          onFinish={finish}
-          onCancel={cancel}
-          escHint
-        />
-      ) : hud.state === "processing" ? (
-        <HudPill state="processing" onCancel={cancel} escHint />
-      ) : hud.state === "inserted" ? (
-        <HudPill state="inserted" words={hud.words} />
-      ) : hud.state === "copied" ? (
-        <HudPill state="copied" message={hud.reason || "No text field · copied instead"} />
-      ) : (
-        <HudPill
-          state="error"
-          message={hud.message}
-          onDismiss={options.data?.capabilities.hudInteractive
-            ? () => { void api.dismissDictationError().catch(console.error); }
-            : undefined}
-        />
-      )}
+    <div className={s.hudStage} data-screen="hud" data-ready={ready}>
+      {hud.state === "idle" ? null : pill}
     </div>
   );
 }

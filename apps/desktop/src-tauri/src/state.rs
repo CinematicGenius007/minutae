@@ -351,6 +351,33 @@ impl Host for AppHost {
         Ok(st.transcribers.get(&st.models, model)? as Arc<dyn Transcriber>)
     }
 
+    fn vad_model(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send + '_>> {
+        let models = self.app.state::<AppState>().models.clone();
+        Box::pin(async move {
+            if models.vad_ready() {
+                return Some(models.vad_path());
+            }
+            // 885 KB; offline or slow, this meeting is transcribed without it.
+            match tokio::time::timeout(std::time::Duration::from_secs(30), models.download_vad())
+                .await
+            {
+                Ok(Ok(path)) => Some(path),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "VAD model download failed; transcribing without silence skipping");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "VAD model download timed out; transcribing without silence skipping"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
     fn diarizer(&self) -> Option<Arc<dyn Diarizer>> {
         let st = self.app.state::<AppState>();
         SherpaDiarizer::new(&st.diarize_models)

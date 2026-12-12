@@ -33,6 +33,9 @@ pub struct RunSettings {
     /// Older records predate the gate and always decoded the input.
     #[serde(default)]
     pub speech_gate: bool,
+    /// Silero VAD model path when whisper.cpp's VAD was on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vad_model: Option<String>,
     /// Dictation shape used for `final` (`"tidy"` = the default shape).
     pub shape: String,
 }

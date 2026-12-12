@@ -17,6 +17,8 @@ export interface ConfirmDialogProps {
   onConfirm: () => void;
   /** Destructive confirm renders as underlined destructive text, never a red fill. */
   destructive?: boolean;
+  /** Fields between the description and the buttons (e.g. the choices for a rerun). */
+  children?: ReactNode;
 }
 
 /** Confirmation for destructive actions. esc closes; focus returns to the trigger. */
@@ -31,6 +33,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   onConfirm,
   destructive = true,
+  children,
 }: ConfirmDialogProps) {
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -41,6 +44,7 @@ export function ConfirmDialog({
           <RD.Title className={s.title}>{title}</RD.Title>
           {description ? <RD.Description className={s.description}>{description}</RD.Description> : null}
           {!description ? <RD.Description className="mn-sr-only">{title}</RD.Description> : null}
+          {children ? <div className={s.body}>{children}</div> : null}
           <div className={s.actions}>
             <RD.Close asChild>
               <Button variant="secondary">{cancelLabel}</Button>

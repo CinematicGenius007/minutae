@@ -26,6 +26,28 @@
 .back:hover { color: var(--ink); }
 .actions { display: flex; align-items: center; gap: var(--s-6); }
 
+.more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--s-8);
+  height: var(--s-8);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  transition: background-color var(--t-fast), color var(--t-fast);
+}
+.more:hover, .more[data-state="open"] { background: var(--surface); color: var(--ink); }
+
+.dialogField { display: flex; flex-direction: column; gap: var(--s-3); }
+.dialogLabel {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+}
+
 .body {
   display: flex;
   gap: calc(var(--s-11) + var(--s-3));

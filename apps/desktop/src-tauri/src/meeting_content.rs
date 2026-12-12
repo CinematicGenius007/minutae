@@ -289,6 +289,60 @@ pub async fn summarize_again(app: AppHandle, id: String) -> R<()> {
     Ok(())
 }
 
+/// "Transcribe again": runs the whole pipeline from the saved audio with the chosen
+/// language and model (Settings when unset). Replaces the transcript and speaker
+/// names; writes the summary again unless `summarize` is false.
+#[tauri::command]
+pub async fn transcribe_again(
+    app: AppHandle,
+    id: String,
+    options: crate::pipeline::TranscribeOverrides,
+) -> R<()> {
+    let id = uuid(&id)?;
+    let st = app.state::<AppState>();
+    let _operation = st.meeting_ops.lock(id).await;
+    let can_start =
+        st.store
+            .call(move |s| {
+                if !s.get_meeting(id)?.is_some_and(|m| {
+                    matches!(m.status, MeetingStatus::Done | MeetingStatus::Failed)
+                }) {
+                    return Err(StoreError::Invalid(
+                        "Only finished meetings can be transcribed again.".into(),
+                    ));
+                }
+                if !s
+                    .list_tracks(id)?
+                    .iter()
+                    .any(|t| !t.deleted && Path::new(&t.path).exists())
+                {
+                    return Err(StoreError::Invalid(
+                        "The recording was deleted, so it can't be transcribed again.".into(),
+                    ));
+                }
+                Ok(!s
+                    .jobs_for_meeting(id)?
+                    .iter()
+                    .any(|j| matches!(j.state, JobState::Queued | JobState::Running)))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+    if can_start {
+        let runner = st.runner()?;
+        st.store
+            .call(move |s| s.set_meeting_status(id, MeetingStatus::Processing, None))
+            .await
+            .map_err(|e| e.to_string())?;
+        let payload = serde_json::to_value(&options).map_err(|e| e.to_string())?;
+        runner
+            .enqueue(JobKind::Transcribe, payload, Some(id))
+            .await
+            .map_err(|e| e.to_string())?;
+        emit_meetings_changed(&app, Some(id));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct AudioLocation {
     required: bool,

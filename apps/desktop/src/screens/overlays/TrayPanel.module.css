@@ -134,7 +134,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: var(--s-10);
+  min-height: var(--s-9);
   padding: 0 var(--s-3);
   border: 0;
   border-radius: var(--radius-sm);
@@ -145,38 +145,17 @@
 }
 button.footerRow { cursor: pointer; }
 button.footerRow:hover { background: var(--surface); }
-button.footerRow:focus-visible, .link:focus-visible, .linkMuted:focus-visible { box-shadow: var(--focus-ring); outline: 2px solid transparent; outline-offset: 2px; }
+button.footerRow:active { background: var(--line); }
+button.footerRow:focus-visible { box-shadow: var(--focus-ring); outline: 2px solid transparent; outline-offset: 2px; }
 .footerStrong { font-size: var(--fs-caption); line-height: var(--lh-caption); font-weight: var(--fw-medium); }
 .dictateKey { display: inline-flex; align-items: center; gap: var(--s-2); font-family: var(--font-mono); font-size: var(--fs-meta-sm); color: var(--muted); }
-.link, .linkMuted {
-  position: relative;
-  border: 0;
-  background: none;
-  padding: var(--s-2) 0;
-  font: inherit;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-}
-.link::after, .linkMuted::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  min-width: 28px;
-  min-height: 28px;
-  width: 100%;
-  height: 100%;
-}
-.link { color: var(--ink); }
-.linkMuted { color: var(--muted); }
-.link:hover, .linkMuted:hover { text-decoration: underline; }
+.footerItem { font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.footerRule { height: var(--hairline); margin: var(--s-2) var(--s-3); background: var(--line); }
 
 @media (forced-colors: active) {
   .panel { border-color: CanvasText; }
   .meter { border: var(--hairline) solid CanvasText; }
   .meterFill { forced-color-adjust: none; background: Highlight; }
-  .rowMain:focus-visible, button.footerRow:focus-visible, .link:focus-visible, .linkMuted:focus-visible { outline-color: Highlight; }
+  .rowMain:focus-visible, button.footerRow:focus-visible { outline-color: Highlight; }
+  .footerRule { background: CanvasText; }
 }

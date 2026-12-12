@@ -1,10 +1,11 @@
 // 03 Meeting detail (Paper IS-0): back link + toolbar, overline, title (inline rename),
 // participants, Summary / Transcript / Ask tabs, action items + moments rail, player bar.
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "wouter";
 import {
   Button,
+  DropdownMenu,
   EmptyState,
   formatClock,
   PlayerBar,
@@ -13,12 +14,14 @@ import {
   TabsList,
   TabsTrigger,
   useToast,
+  type MenuEntry,
 } from "@minutae/ui";
 import { toError, useEvent, usePlatform, useQuery, useShortcut } from "../../hooks";
 import { api, events } from "../../lib/api";
 import type { MeetingDetail, Progress as JobProgress } from "../../lib/types";
 import s from "./Detail.module.css";
 import { ActionItems, AskPane, FailedPanel, Moments, ProcessingPanel, SummaryPane, TranscriptPane } from "./parts";
+import { TranscribeAgainDialog } from "./TranscribeAgain";
 import { useAudioPlayer } from "./useAudioPlayer";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -107,6 +110,8 @@ function EditableTitle({ id, title, onRenamed }: { id: string; title: string; on
 function Toolbar({ detail }: { detail: MeetingDetail | undefined }) {
   const toast = useToast();
   const platform = usePlatform();
+  const [rerun, setRerun] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
   const md = detail?.summary?.markdownPath ?? null;
   const reveal = platform === "mac" ? "Show in Finder" : platform === "windows" ? "Show in Explorer" : "Show in folder";
   const run = (fn: () => Promise<void>, ok?: string) => async () => {
@@ -117,13 +122,23 @@ function Toolbar({ detail }: { detail: MeetingDetail | undefined }) {
       toast.show({ title: toError(e).message });
     }
   };
+  const status = detail?.meeting.status;
+  const idle = !!detail && !detail.progress && (status === "done" || status === "failed");
+  const more: MenuEntry[] = idle
+    ? [
+        { label: "Transcribe again…", onSelect: () => setRerun(true) },
+        ...(status === "done" && detail.segments.length
+          ? [{ label: "Summarize again", onSelect: run(() => api.summarizeAgain(detail.meeting.id)) }]
+          : []),
+      ]
+    : [];
   return (
     <div className={s.toolbar}>
       <a className={s.back} href="#/">
         <ChevronLeft size={14} strokeWidth={2.2} aria-hidden />
         Meetings
       </a>
-      {detail?.summary ? (
+      {detail?.summary || more.length ? (
         <div className={s.actions}>
           {md ? (
             <>
@@ -135,8 +150,34 @@ function Toolbar({ detail }: { detail: MeetingDetail | undefined }) {
               </Button>
             </>
           ) : null}
-          <Button onClick={run(() => api.copyText(detail.summary?.markdown ?? ""), "Summary copied")}>Copy summary</Button>
+          {detail?.summary ? (
+            <Button onClick={run(() => api.copyText(detail.summary?.markdown ?? ""), "Summary copied")}>Copy summary</Button>
+          ) : null}
+          {more.length ? (
+            <DropdownMenu
+              align="end"
+              platform={platform}
+              items={more}
+              trigger={
+                <button ref={moreRef} type="button" className={s.more} aria-label="More meeting actions">
+                  <MoreHorizontal size={16} strokeWidth={2} aria-hidden />
+                </button>
+              }
+            />
+          ) : null}
         </div>
+      ) : null}
+      {detail ? (
+        <TranscribeAgainDialog
+          open={rerun}
+          onOpenChange={setRerun}
+          hasSummary={!!detail.summary}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            moreRef.current?.focus();
+          }}
+          onConfirm={(options) => void run(() => api.transcribeAgain(detail.meeting.id, options), "Transcribing again")()}
+        />
       ) : null}
     </div>
   );

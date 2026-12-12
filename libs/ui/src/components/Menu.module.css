@@ -1,6 +1,6 @@
 /* Floating menu shared by Select and DropdownMenu (§7: raised, radius 10, shadow-2, rows 32, check lane 14). */
 .content {
-  z-index: 50;
+  z-index: 95; /* above dialogs (90–91), so a Select inside a dialog opens on top */
   min-width: max(var(--radix-select-trigger-width, 0px), 200px);
   max-height: var(--radix-select-content-available-height, 480px);
   padding: 6px;

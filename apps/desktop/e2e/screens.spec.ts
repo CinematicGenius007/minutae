@@ -62,6 +62,16 @@ const SHOTS: Shot[] = [
   { name: "detail", route: `/meetings/${MEETING}`, ready: "Share updated mockups" },
   { name: "detail-processing", route: `/meetings/${MEETING}`, query: "state=processing", ready: "Hiring loop" },
   { name: "detail-failed", route: `/meetings/${MEETING}`, query: "state=failed", ready: "Vendor call" },
+  {
+    name: "detail-transcribe-again",
+    route: `/meetings/${MEETING}`,
+    ready: "Share updated mockups",
+    act: async (page) => {
+      await page.getByRole("button", { name: "More meeting actions" }).click();
+      await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+      await expect(page.getByRole("dialog", { name: "Transcribe this meeting again?" })).toBeVisible();
+    },
+  },
   { name: "dictate", route: "/dictate", ready: "Running ten minutes late" },
   { name: "dictate-empty", route: "/dictate", query: "state=empty" },
   { name: "dictate-error", route: "/dictate", query: "dictations=error", ready: "Couldn't load your dictations." },
@@ -213,6 +223,9 @@ const SHOTS: Shot[] = [
   { name: "settings-general-update-scoop", route: "/settings/general", query: "update=available&channel=scoop", ready: "Updates" },
   { name: "onboarding", route: "/onboarding", ready: "Microphone" },
   { name: "prompt", route: "/prompt" },
+  // macOS: the prompt grows out of the camera notch (window flush with the top of the screen).
+  { name: "prompt-island", route: "/prompt", query: "os=macos&island=notch", viewport: { width: 420, height: 228 } },
+  { name: "prompt-island-bar", route: "/prompt", query: "os=macos&island=bar", viewport: { width: 420, height: 220 } },
   // macOS menu-bar panel: a 320 px window; the timer and level meters move every frame.
   { name: "tray", route: "/tray", viewport: TRAY_VIEWPORT, ready: "Hiring loop" },
   { name: "tray-empty", route: "/tray", query: "state=empty", viewport: TRAY_VIEWPORT },
@@ -294,6 +307,24 @@ for (const theme of THEMES) {
         await expect(page.getByRole(h.name === "error" ? "alert" : "status")).toBeVisible();
         if (h.name === "error") await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
         await expect(page).toHaveScreenshot(`hud-${h.name}-${theme}.png`);
+      });
+    }
+
+    for (const h of HUD_STATES.filter((x) => x.name === "listening" || x.name === "inserted")) {
+      test(`hud island ${h.name}`, async ({ page }) => {
+        await page.setViewportSize({ width: 440, height: 108 });
+        await open(page, theme, "/hud", "os=macos&island=notch");
+        await page.waitForFunction(() => "__minutaeMockEmit" in window);
+        await settle(page);
+        await page.evaluate((p) => {
+          const emit = (window as unknown as { __minutaeMockEmit: (e: string, p: unknown) => void }).__minutaeMockEmit;
+          if ((p as { state: string }).state === "listening") {
+            for (const level of [0.3, 0.8, 1, 0.5, 0.75]) emit("dictation://hud", { ...(p as object), level });
+          }
+          emit("dictation://hud", p);
+        }, h.payload);
+        await expect(page.getByRole("status")).toBeVisible();
+        await expect(page).toHaveScreenshot(`hud-island-${h.name}-${theme}.png`);
       });
     }
 
@@ -1541,4 +1572,30 @@ test("Dictate describes cursor insertion on X11", async ({ page }) => {
   await open(page, "light", "/dictate", "os=linux&session=x11");
   await settle(page);
   await expect(page.getByText("Speak anywhere · Types where your cursor is")).toBeVisible();
+});
+
+test("transcribe again: defaults to Settings, reruns, and returns focus", async ({ page }) => {
+  // resummarize=running keeps any rerun in progress, so the processing state can be checked.
+  await open(page, "light", `/meetings/${MEETING}`, "resummarize=running");
+  await settle(page, "Share updated mockups");
+  const more = page.getByRole("button", { name: "More meeting actions" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Transcribe this meeting again?" });
+  await expect(dialog.getByRole("combobox", { name: "Language" })).toHaveText(/^As in Settings/);
+  await expect(dialog.getByRole("combobox", { name: "Speech model" })).toHaveText(/^As in Settings/);
+  await expect(dialog.getByRole("checkbox", { name: "Write the summary again" })).toBeChecked();
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await more.click();
+  await page.getByRole("menuitem", { name: "Transcribe again…" }).click();
+  await dialog.getByRole("combobox", { name: "Language" }).click();
+  await page.getByRole("option", { name: "Detect from speech" }).click();
+  await dialog.getByRole("button", { name: "Transcribe again" }).click();
+  // Rerunning: the meeting shows as processing and the menu is gone until it ends.
+  await expect(more).toHaveCount(0);
+  await expect(page.getByText(/Transcribing/).first()).toBeVisible();
 });

@@ -29,6 +29,13 @@ const DISMISS_DICTATION_ERROR: &str = "dismiss_dictation_error";
 
 const HUD_SIZE: (f64, f64) = (320.0, 64.0);
 const PROMPT_SIZE: (f64, f64) = (380.0, 200.0);
+/// macOS island content (width, height below the notch); see `island::frame`.
+#[cfg(target_os = "macos")]
+const ISLAND_HUD: (f64, f64) = (440.0, 52.0);
+#[cfg(target_os = "macos")]
+const ISLAND_PROMPT: (f64, f64) = (420.0, 172.0);
+/// How long the page's collapse animation runs before an island window is hidden.
+const ISLAND_COLLAPSE: std::time::Duration = std::time::Duration::from_millis(240);
 /// Width is fixed; the page reports its height via `tray_panel_resize`.
 const TRAY_PANEL_WIDTH: f64 = 320.0;
 const TRAY_PANEL_MAX_HEIGHT: f64 = 640.0;
@@ -172,9 +179,33 @@ fn create_tray_panel(app: &AppHandle) -> tauri::Result<()> {
     panel.set_hides_on_deactivate(false);
     let handler = TrayPanelEvents::new();
     let a = app.clone();
-    handler.window_did_resign_key(move |_| hide_tray_panel(&a));
+    handler.window_did_resign_key(move |_| {
+        tray_panel_closed_now();
+        hide_tray_panel(&a)
+    });
     panel.set_event_handler(Some(handler.as_ref()));
     Ok(())
+}
+
+/// When the open panel last lost focus. Pressing the menu-bar icon takes focus from the
+/// panel (it hides on mouse-down), and the click arrives on mouse-up: without this the
+/// click that should close the panel opens it again, so the icon seems to do nothing.
+#[cfg(target_os = "macos")]
+static TRAY_PANEL_CLOSED_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn tray_panel_closed_now() {
+    *TRAY_PANEL_CLOSED_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// True if the panel closed so recently that this icon click is the one that closed it.
+#[cfg(any(target_os = "macos", test))]
+fn click_closed_panel(closed_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    closed_at
+        .is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500))
 }
 
 /// Toggle the menu-bar panel under the tray icon. `anchor` is the icon's rect.
@@ -188,6 +219,13 @@ fn toggle_tray_panel(app: &AppHandle, anchor: tauri::Rect) {
         };
         if panel.is_visible() {
             panel.hide();
+            return;
+        }
+        let closed_at = TRAY_PANEL_CLOSED_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if click_closed_panel(closed_at, std::time::Instant::now()) {
             return;
         }
         if let Some(w) = a.get_webview_window(TRAY_PANEL) {
@@ -252,6 +290,22 @@ fn place(app: &AppHandle, label: &str) {
     let scale = m.scale_factor();
     let size = m.size().to_logical::<f64>(scale);
     let origin = m.position().to_logical::<f64>(scale);
+    #[cfg(target_os = "macos")]
+    if let Some(top) = crate::island::top_area(origin.x, size.width, size.height) {
+        let content = if label == HUD {
+            ISLAND_HUD
+        } else {
+            ISLAND_PROMPT
+        };
+        let (x, y, sw, sh) = crate::island::frame((origin.x, origin.y), size.width, top, content);
+        let _ = w.set_size(LogicalSize::new(sw, sh));
+        let _ = w.set_position(LogicalPosition::new(x, y));
+        let _ = w.eval(crate::island::script(top));
+        aux_slot(label)
+            .island
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
     let (x, y) = if label == HUD {
         (
             origin.x + (size.width - HUD_SIZE.0) / 2.0,
@@ -266,6 +320,30 @@ fn place(app: &AppHandle, label: &str) {
     let (sw, sh) = if label == HUD { HUD_SIZE } else { PROMPT_SIZE };
     let _ = w.set_size(LogicalSize::new(sw, sh));
     let _ = w.set_position(LogicalPosition::new(x, y));
+}
+
+/// Per-window show/hide bookkeeping: a hide that waits for the island to collapse is
+/// dropped if the window was shown again meanwhile.
+struct AuxSlot {
+    generation: std::sync::atomic::AtomicU64,
+    island: std::sync::atomic::AtomicBool,
+}
+
+static HUD_SLOT: AuxSlot = AuxSlot {
+    generation: std::sync::atomic::AtomicU64::new(0),
+    island: std::sync::atomic::AtomicBool::new(false),
+};
+static PROMPT_SLOT: AuxSlot = AuxSlot {
+    generation: std::sync::atomic::AtomicU64::new(0),
+    island: std::sync::atomic::AtomicBool::new(false),
+};
+
+fn aux_slot(label: &str) -> &'static AuxSlot {
+    if label == HUD {
+        &HUD_SLOT
+    } else {
+        &PROMPT_SLOT
+    }
 }
 
 pub fn hud_interactive(app: &AppHandle) -> bool {
@@ -326,6 +404,9 @@ pub(crate) fn present_hud(app: &AppHandle, hud: &minutae_dictation::HudState) {
 
 /// Show an auxiliary window without activating the app.
 pub fn show_aux(app: &AppHandle, label: &'static str) {
+    aux_slot(label)
+        .generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
         place(&a, label);
@@ -353,6 +434,24 @@ pub fn show_aux(app: &AppHandle, label: &'static str) {
 }
 
 pub fn hide_aux(app: &AppHandle, label: &'static str) {
+    use std::sync::atomic::Ordering;
+    let slot = aux_slot(label);
+    let generation = slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if slot.island.load(Ordering::Relaxed) {
+        // The page collapses the island back into the notch first.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(ISLAND_COLLAPSE).await;
+            if aux_slot(label).generation.load(Ordering::SeqCst) == generation {
+                hide_aux_now(&app, label);
+            }
+        });
+        return;
+    }
+    hide_aux_now(app, label);
+}
+
+fn hide_aux_now(app: &AppHandle, label: &'static str) {
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
@@ -845,6 +944,21 @@ mod tray_tests {
         );
         // An icon near the left edge never pushes the panel off screen.
         assert_eq!(super::tray_panel_origin(10.0, 0.0, 24.0, 24.0).0, 8.0);
+    }
+
+    #[test]
+    fn icon_click_right_after_the_panel_closed_keeps_it_closed() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert!(super::click_closed_panel(
+            Some(now - Duration::from_millis(80)),
+            now
+        ));
+        assert!(!super::click_closed_panel(
+            Some(now - Duration::from_secs(2)),
+            now
+        ));
+        assert!(!super::click_closed_panel(None, now));
     }
 
     #[test]

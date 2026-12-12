@@ -224,3 +224,52 @@ the default. Input longer than about 400 s aborts the process inside
 onnxruntime, so the engine must only get chunks of 30 s or less. Hotword
 biasing works only with beam search, and only up to a hotword score of about
 5. At 6.5 and above the engine puts the names into silent clips.
+
+### 2026-12-12 — silence skipping with Silero VAD (meetings only)
+
+Run on `f2cf046` plus this change (VAD in `crates/minutae-asr/src/vad.rs`),
+release build, Apple M5 with 24 GB, macOS 27.0.1. Whisper `small`
+(`ggml-small.bin`, SHA-256 `1be3a9b2…fea987b`) on Metal with
+`--language en --no-speech-gate`. B adds `--vad` with
+`ggml-silero-v5.1.2.bin` (SHA-256 `29940d98…4ea2cf`, 885 098 bytes) and
+whisper.cpp's default VAD settings (threshold 0.5, 250 ms minimum speech,
+100 ms minimum silence, 30 ms padding). Speech spans are joined with 100 ms
+of silence between them, decoded, and the timestamps are mapped back to the
+original audio. Nothing was tuned: the defaults ran once on each set.
+
+whisper.cpp applies its own VAD only in `whisper_full`. `WhisperState::full`
+calls `whisper_full_with_state`, which skips it, so setting
+`FullParams::enable_vad` has no effect in Minutae. A first run with that flag
+gave output identical to A on every clip. The transcriber now runs Silero
+itself through `WhisperVadContext`.
+
+Sets, all held out (not looked at while building the change):
+
+- **Short clips:** LibriSpeech test-clean utterances 231–430 (200 clips) plus
+  the 8 silent clips.
+- **Long recordings:** 20 clips of about 3.8 min. Each holds 10 held-out
+  utterances with a 20–40 s quiet opening and 3–25 s pauses of digital silence
+  or room tone between them (seed 7). These stand in for a meeting track,
+  where one side is quiet most of the time.
+
+| Set | WER A | WER B | B − A, 95% CI | Silent insertions | Keep rule |
+|---|---:|---:|---:|---:|---|
+| Short clips (208) | 4.09% | 4.26% | +0.18 [−0.14, +0.53] | 6/8 → 0/8 | **reject** |
+| Long recordings (20) | 13.42% | 6.29% | −7.14 [−16.45, −0.88] | — | **keep** |
+
+On long recordings CER went from 10.70% to 3.18%. 12 clips got better, 5
+worse and 3 stayed the same. Without VAD, Whisper writes text into the
+pauses and sometimes loses the speech after them. Decode time stayed about
+the same: p50 per long clip 7118 ms (A) and 6825 ms (B), RTF total 0.077 and
+0.083. On short clips, 13 got better and 13 worse, mostly in capital letters
+and punctuation. The upper bound misses the +0.3 rule.
+
+Decision: **on for meeting transcription, off for dictation.** The pipeline
+downloads the model on first use (`ModelManager::download_vad`, size and
+SHA-256 checked, 30 s limit). If it can't, the meeting is transcribed
+without VAD. Dictation clips are short and already have the speech gate.
+Tests: `vad::tests` (joining, time mapping), `pipeline::tests::meetings_use_the_vad_model_when_there_is_one`,
+`models::tests::vad_model_downloads_once_and_is_checked`, and the ignored
+real-model check `whisper::tests::real_vad_maps_times_back`. The real-model
+check puts two utterances after a 20 s opening with a 15 s pause between
+them. The first segment starts at 20.55 s and the second after the pause.

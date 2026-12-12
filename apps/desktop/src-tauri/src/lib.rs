@@ -7,6 +7,8 @@ pub mod dictation;
 mod dictation_sound;
 pub mod dto;
 mod history_edit;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod island;
 pub mod meeting_content;
 mod model_warmth;
 pub mod models;
@@ -439,6 +441,7 @@ pub fn run() {
             meeting_content::edit_action_item,
             meeting_content::delete_action_item,
             meeting_content::summarize_again,
+            meeting_content::transcribe_again,
             waveform::meeting_waveform_levels,
             recording::recording_discard_info,
             recording::discard_recording,

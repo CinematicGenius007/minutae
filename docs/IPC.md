@@ -106,6 +106,14 @@ Mock switches for these screens: `?os=linux&session=wayland` (portal), `&portal=
     item whose line was removed by hand.
   - The record of the last written checklist is `meetings.exported_checklist` (schema v7). For
     exports made before it, the saved summary Markdown stands in. Deleting the summary clears it.
+- `transcribe_again(id, options: TranscribeAgainOptions)` reruns speech-to-text, speakers and,
+  unless `options.summarize` is `false`, the summary for a `done` or `failed` meeting whose audio
+  is still on disk. `options.language` and `options.model` are `null` to follow Settings;
+  `language` may be `"auto"` (detect from speech) or an ISO 639-1 code, and `model` must be
+  downloaded. The meeting turns `processing` until the chain ends, then `done` (or `failed`).
+  The transcript and speaker names are replaced; with `summarize: false` the summary, action
+  items and export stay as they were. A meeting that already has a job queued or running is
+  left alone.
 - `summarize_again(id)` queues a summary job for a finished meeting with a saved transcript.
   The meeting stays `done` with progress while the job runs. On failure, `meeting.failure` reports
   the error and the previous summary and export remain available. A successful rerun writes the

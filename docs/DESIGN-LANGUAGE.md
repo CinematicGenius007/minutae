@@ -45,6 +45,7 @@ Every UI decision has to pass all seven.
 | `--destructive` | `#C8321F` | `#F0624D` | Destructive text links, field errors |
 | `--ok` | `#2BB673` | `#2BB673` | 6 px status dots and check glyphs only |
 | `--hud` | `#111111` | `#262624` | Dictation HUD and toasts. They stay dark in both modes |
+| `--island` | `#000000` | `#000000` | macOS island (HUD and call prompt under the camera notch). Pure black so it joins the notch |
 
 ### Rules
 
@@ -187,6 +188,7 @@ Minimum window size: 960 × 640.
 | Progress | 3 | `--line` track, `--ink` fill, mono caption | Never a spinner if progress is known |
 | Toast | 44 | `--hud`, white text, optional Undo, bottom-centre, 4 s | One at a time |
 | HUD | 40 | `--hud` pill: listening (red dot + bars), processing, inserted (✓ + count), copied | Never takes focus |
+| Island (macOS) | notch + content | The HUD and call prompt hang from the top centre as one `--island` shape with concave shoulders. It grows out of the notch (`--t-island`, `--ease-spring`) and collapses back into it; without a notch it hangs from the menu bar. Inside, dark tokens apply (`.mn-night`). Reduced motion: fade only | Windows and Linux keep the floating pill and card |
 | Group label | — | `label` style; 10 px below, 1 px `--ink` rule; optional mono count on the right | |
 | Setting row | ≥ 56 | Title 15/500, description 13 `--muted`, control right-aligned | |
 
