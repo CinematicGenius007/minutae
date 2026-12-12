@@ -3297,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-aec"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hound",
  "minutae-core",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-asr"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hound",
  "libc",
@@ -3330,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-audio"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "block2",
  "cpal",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-bench"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3387,7 +3387,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-desktop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3443,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-detect"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "objc2-core-audio",
  "objc2-core-foundation",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-diarize"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bzip2 0.6.1",
  "hound",
@@ -3478,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-dictation"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-import"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-jobs"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-llm"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "minutae-core",
@@ -3571,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-search"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "minutae-core",
@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "minutae-store"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "minutae-core",
