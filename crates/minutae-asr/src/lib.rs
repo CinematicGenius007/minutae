@@ -14,6 +14,7 @@ pub mod captions;
 mod fake;
 mod models;
 mod speech_gate;
+mod vad;
 mod whisper;
 
 use std::path::Path;
@@ -100,6 +101,10 @@ pub struct TranscribeOptions {
     pub short_clip: bool,
     /// Skip decoding when the input has no speech-like frames. For dictation and live captions.
     pub speech_gate: bool,
+    /// Silero VAD model (`ggml-silero-*.bin`). When set, only the speech it finds is
+    /// decoded, and timestamps are mapped back to the original audio. Audio with no
+    /// speech gives no segments. For long recordings: silence is where Whisper invents text.
+    pub vad_model: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for TranscribeOptions {
@@ -112,6 +117,7 @@ impl std::fmt::Debug for TranscribeOptions {
             .field("cancellable", &self.cancel.is_some())
             .field("short_clip", &self.short_clip)
             .field("speech_gate", &self.speech_gate)
+            .field("vad_model", &self.vad_model)
             .finish()
     }
 }

@@ -199,6 +199,36 @@ impl Transcriber for WhisperTranscriber {
             }
             return Ok(Vec::new());
         }
+        let threads = opts
+            .threads
+            .map(|t| t.max(1) as i32)
+            .unwrap_or_else(default_threads);
+        let original = samples;
+        // Silence skipping: decode only the speech Silero finds (see `vad`).
+        let speech = match opts.vad_model.as_deref().filter(|p| p.is_file()) {
+            Some(model) => match crate::vad::speech_ranges(model, samples, threads) {
+                Ok(ranges) => Some(crate::vad::join(samples, &ranges)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "VAD failed; transcribing all the audio");
+                    None
+                }
+            },
+            None => None,
+        };
+        if opts
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return Err(AsrError::Cancelled);
+        }
+        if speech.as_ref().is_some_and(|s| s.audio.is_empty()) {
+            if let Some(cb) = progress {
+                cb(1.0);
+            }
+            return Ok(Vec::new());
+        }
+        let samples: &[f32] = speech.as_ref().map_or(samples, |s| &s.audio);
         // whisper.cpp needs at least ~1 s of audio; pad short clips with silence.
         const MIN_SAMPLES: usize = 16_000 + 1_600;
         let padded;
@@ -221,10 +251,6 @@ impl Transcriber for WhisperTranscriber {
         // whisper.cpp detects the language from the first 30 s only. Recordings often
         // open with silence, which it reads as a random language (Welsh, Norwegian…) and
         // then decodes the whole hour in it. Detect from the most active 30 s instead.
-        let threads = opts
-            .threads
-            .map(|t| t.max(1) as i32)
-            .unwrap_or_else(default_threads);
         let language: Option<String> = match opts.language.as_deref() {
             Some(code) => Some(code.to_string()),
             None if audio.len() > DETECT_WINDOW => {
@@ -295,7 +321,9 @@ impl Transcriber for WhisperTranscriber {
         }
         result.map_err(|e| AsrError::Whisper(e.to_string()))?;
 
-        let len_ms = samples.len() as u64 * 1000 / crate::TARGET_SAMPLE_RATE as u64;
+        let len_ms = original.len() as u64 * 1000 / crate::TARGET_SAMPLE_RATE as u64;
+        let start_of = |ms: u64| speech.as_ref().map_or(ms, |s| s.original_start_ms(ms));
+        let end_of = |ms: u64| speech.as_ref().map_or(ms, |s| s.original_ms(ms));
         let mut out = Vec::new();
         for seg in state.as_iter() {
             let text = seg
@@ -305,9 +333,9 @@ impl Transcriber for WhisperTranscriber {
                 continue;
             }
             // whisper timestamps are centiseconds.
-            let start_ms = (seg.start_timestamp().max(0) as u64 * 10).min(len_ms);
-            let end_ms =
-                (seg.end_timestamp().max(0) as u64 * 10).clamp(start_ms, len_ms.max(start_ms));
+            let start_ms = start_of(seg.start_timestamp().max(0) as u64 * 10).min(len_ms);
+            let end_ms = end_of(seg.end_timestamp().max(0) as u64 * 10)
+                .clamp(start_ms, len_ms.max(start_ms));
             out.push(Segment {
                 start_ms,
                 end_ms,
@@ -586,5 +614,54 @@ mod tests {
         // reference to the closure.
         assert_eq!(seen.lock().unwrap().last(), Some(&1.0));
         assert_eq!(Arc::strong_count(&progress), 1);
+    }
+
+    /// Real VAD check: speech after a quiet opening keeps its original timestamps.
+    /// `MINUTAE_TEST_MODEL=… MINUTAE_TEST_VAD=…/ggml-silero.bin MINUTAE_TEST_SPEECH=a.wav
+    /// MINUTAE_TEST_SPEECH_2=b.wav cargo test -p minutae-asr -- --ignored real_vad`
+    #[test]
+    #[ignore]
+    fn real_vad_maps_times_back() {
+        let (Ok(model), Ok(vad), Ok(wav), Ok(wav2)) = (
+            std::env::var("MINUTAE_TEST_MODEL"),
+            std::env::var("MINUTAE_TEST_VAD"),
+            std::env::var("MINUTAE_TEST_SPEECH"),
+            std::env::var("MINUTAE_TEST_SPEECH_2"),
+        ) else {
+            return;
+        };
+        let speech = crate::read_wav_16k_mono(std::path::Path::new(&wav)).unwrap();
+        let speech2 = crate::read_wav_16k_mono(std::path::Path::new(&wav2)).unwrap();
+        // 20 s of silence, one utterance, 15 s of silence, another.
+        let mut audio = vec![0.0; 16_000 * 20];
+        audio.extend_from_slice(&speech);
+        let second = audio.len() + 16_000 * 15;
+        audio.resize(second, 0.0);
+        audio.extend_from_slice(&speech2);
+        let opts = TranscribeOptions {
+            language: Some("en".into()),
+            vad_model: Some(vad.into()),
+            ..Default::default()
+        };
+        let segs = WhisperTranscriber::new(model)
+            .transcribe_samples(&audio, Track::Mic, &opts, None)
+            .unwrap();
+        assert!(!segs.is_empty());
+        let second_ms = second as u64 / 16;
+        assert!(
+            segs[0].start_ms >= 19_000,
+            "first segment at {} ms",
+            segs[0].start_ms
+        );
+        assert!(
+            segs.iter().any(|s| s.start_ms >= second_ms - 1_000),
+            "no segment after the pause: {segs:?}"
+        );
+        assert!(
+            segs.iter()
+                .all(|s| s.start_ms < 20_000 + speech.len() as u64 / 16 + 500
+                    || s.start_ms >= second_ms - 1_000),
+            "segment inside the pause: {segs:?}"
+        );
     }
 }

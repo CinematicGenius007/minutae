@@ -63,6 +63,9 @@ struct AsrArgs {
     /// Disable the dictation gate to use the meeting transcription path.
     #[arg(long)]
     no_speech_gate: bool,
+    /// Silero VAD model (`ggml-silero-*.bin`): decode only the speech whisper.cpp finds.
+    #[arg(long)]
+    vad: Option<PathBuf>,
     /// Only the first N clips.
     #[arg(long)]
     limit: Option<usize>,
@@ -204,6 +207,7 @@ fn run_asr(a: AsrArgs) -> Result<()> {
             threads: a.threads,
             gpu,
             speech_gate: !a.no_speech_gate,
+            vad_model: a.vad.as_ref().map(|p| p.display().to_string()),
             shape: "tidy".into(),
         },
         load_ms: Some(load_ms),
