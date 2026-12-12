@@ -49,6 +49,11 @@ pub fn run(
         threads: run.settings.threads,
         beam_size: run.settings.beam_size,
         speech_gate: run.settings.speech_gate,
+        vad_model: run
+            .settings
+            .vad_model
+            .as_ref()
+            .map(std::path::PathBuf::from),
         ..Default::default()
     }
     .with_vocabulary(&run.settings.vocabulary);
@@ -153,6 +158,7 @@ mod tests {
                 threads: Some(2),
                 gpu: false,
                 speech_gate: true,
+                vad_model: None,
                 shape: "tidy".into(),
             },
             load_ms: Some(12.0),
@@ -199,6 +205,7 @@ mod tests {
                 threads: None,
                 gpu: false,
                 speech_gate: true,
+                vad_model: None,
                 shape: "tidy".into(),
             },
             load_ms: None,

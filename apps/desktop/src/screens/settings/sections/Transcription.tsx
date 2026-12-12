@@ -23,29 +23,8 @@ import { errorText, useLoad } from "../../../hooks";
 import p from "../shared/page.module.css";
 import s from "../settings.module.css";
 import type { SectionProps } from "./types";
+import { LANGUAGE_OPTIONS, MODEL_COPY, SYSTEM_LANGUAGE } from "../../../lib/speech";
 
-const MODEL_COPY: Record<WhisperModel, { name: string; desc: string }> = {
-  tiny: { name: "Tiny", desc: "Fastest. Fine for short, clear calls." },
-  base: { name: "Base", desc: "Good balance for most laptops." },
-  small: { name: "Small", desc: "Recommended. Handles accents and crosstalk well." },
-  medium: { name: "Medium", desc: "Most accurate. Needs 16 GB memory." },
-};
-
-const LANGUAGES = [
-  { value: "auto", label: "Detect automatically" },
-  "separator" as const,
-  { value: "en", label: "English" },
-  { value: "es", label: "Spanish" },
-  { value: "fr", label: "French" },
-  { value: "de", label: "German" },
-  { value: "it", label: "Italian" },
-  { value: "pt", label: "Portuguese" },
-  { value: "nl", label: "Dutch" },
-  { value: "hi", label: "Hindi" },
-  { value: "ja", label: "Japanese" },
-  { value: "ko", label: "Korean" },
-  { value: "zh", label: "Chinese" },
-];
 
 export function TranscriptionSection({ settings, update }: SectionProps) {
   const platform = usePlatform();
@@ -185,13 +164,13 @@ export function TranscriptionSection({ settings, update }: SectionProps) {
         <SettingRow
           title="Language"
           htmlFor="s-language"
-          description="Pick one if calls are always in the same language. It's faster."
+          description="Calls that mix languages read best in the language most words are in. Detection can pick the wrong one."
           control={
             <Select
               id="s-language"
-              options={LANGUAGES}
-              value={settings.language ?? "auto"}
-              onValueChange={(v) => update({ language: v === "auto" ? null : v })}
+              options={LANGUAGE_OPTIONS}
+              value={settings.language ?? SYSTEM_LANGUAGE}
+              onValueChange={(v) => update({ language: v === SYSTEM_LANGUAGE ? null : v })}
             />
           }
         />

@@ -282,6 +282,7 @@ pub(crate) mod tests {
                 threads: None,
                 gpu: false,
                 speech_gate: false,
+                vad_model: None,
                 shape: "tidy".into(),
             },
             os: String::new(),

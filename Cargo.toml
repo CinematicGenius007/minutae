@@ -11,6 +11,7 @@ license = "MIT"
 rust-version = "1.90"
 
 [workspace.dependencies]
+sys-locale = "=0.3.2"
 minutae-core = { path = "crates/minutae-core" }
 minutae-store = { path = "crates/minutae-store" }
 minutae-jobs = { path = "crates/minutae-jobs" }

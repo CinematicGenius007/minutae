@@ -18,6 +18,13 @@ use crate::{AsrError, Result};
 
 pub const DEFAULT_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
+/// Silero VAD for silence skipping in meetings (885 KB, MIT). See `docs/accuracy.md`.
+pub const VAD_URL: &str =
+    "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
+const VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
+const VAD_SIZE: u64 = 885_098;
+const VAD_SHA256: &str = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf";
+
 /// Static metadata about a model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +154,8 @@ pub struct ModelManager {
     client: reqwest::Client,
     /// Per-model integrity overrides (tests / mirrors with other builds); `None` = unchecked.
     overrides: Vec<(WhisperModel, Option<Integrity>)>,
+    vad_url: String,
+    vad_integrity: Integrity,
 }
 
 impl Default for ModelManager {
@@ -173,7 +182,49 @@ impl ModelManager {
             base_url: DEFAULT_BASE_URL.to_string(),
             client,
             overrides: Vec::new(),
+            vad_url: VAD_URL.to_string(),
+            vad_integrity: Integrity {
+                size: VAD_SIZE,
+                sha256: Some(VAD_SHA256.to_string()),
+            },
         }
+    }
+
+    /// Override where the VAD model comes from and what it must match (tests / mirrors).
+    pub fn with_vad(mut self, url: impl Into<String>, integrity: Integrity) -> Self {
+        self.vad_url = url.into();
+        self.vad_integrity = integrity;
+        self
+    }
+
+    /// Where the Silero VAD model lives.
+    pub fn vad_path(&self) -> PathBuf {
+        self.dir.join(VAD_FILE)
+    }
+
+    /// The VAD model is on disk with the expected size.
+    pub fn vad_ready(&self) -> bool {
+        std::fs::metadata(self.vad_path()).is_ok_and(|m| m.len() == self.vad_integrity.size)
+    }
+
+    /// Downloads the VAD model if needed (checked by size and SHA-256). Returns its path.
+    pub async fn download_vad(&self) -> Result<PathBuf> {
+        let dest = self.vad_path();
+        if self.vad_ready() {
+            return Ok(dest);
+        }
+        if dest.exists() {
+            tokio::fs::remove_file(&dest).await?;
+        }
+        download_file(
+            &self.client,
+            &self.vad_url,
+            &dest,
+            Some(&self.vad_integrity),
+            |_| {},
+        )
+        .await?;
+        Ok(dest)
     }
 
     /// Replace the expected size/hash for `model` (`None` disables the checks).
@@ -665,6 +716,31 @@ mod tests {
         m.delete(WhisperModel::Tiny).unwrap();
         assert!(!m.status(WhisperModel::Tiny).downloaded);
         m.delete(WhisperModel::Tiny).unwrap(); // idempotent
+    }
+
+    #[tokio::test]
+    async fn vad_model_downloads_once_and_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = body();
+        let srv = serve(body.clone(), Opts::default()).await;
+        let m = ModelManager::with_dir(dir.path())
+            .with_vad(format!("{}/vad.bin", srv.url), checked(&body).unwrap());
+        assert!(!m.vad_ready());
+        let path = m.download_vad().await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), *body);
+        assert!(m.vad_ready());
+        m.download_vad().await.unwrap();
+        assert_eq!(srv.hits.load(Ordering::SeqCst), 1);
+
+        let wrong = ModelManager::with_dir(dir.path().join("other")).with_vad(
+            format!("{}/vad.bin", srv.url),
+            Integrity {
+                size: body.len() as u64,
+                sha256: Some("00".repeat(32)),
+            },
+        );
+        assert!(wrong.download_vad().await.is_err());
+        assert!(!wrong.vad_ready());
     }
 
     #[tokio::test]

@@ -199,6 +199,36 @@ impl Transcriber for WhisperTranscriber {
             }
             return Ok(Vec::new());
         }
+        let threads = opts
+            .threads
+            .map(|t| t.max(1) as i32)
+            .unwrap_or_else(default_threads);
+        let original = samples;
+        // Silence skipping: decode only the speech Silero finds (see `vad`).
+        let speech = match opts.vad_model.as_deref().filter(|p| p.is_file()) {
+            Some(model) => match crate::vad::speech_ranges(model, samples, threads) {
+                Ok(ranges) => Some(crate::vad::join(samples, &ranges)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "VAD failed; transcribing all the audio");
+                    None
+                }
+            },
+            None => None,
+        };
+        if opts
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return Err(AsrError::Cancelled);
+        }
+        if speech.as_ref().is_some_and(|s| s.audio.is_empty()) {
+            if let Some(cb) = progress {
+                cb(1.0);
+            }
+            return Ok(Vec::new());
+        }
+        let samples: &[f32] = speech.as_ref().map_or(samples, |s| &s.audio);
         // whisper.cpp needs at least ~1 s of audio; pad short clips with silence.
         const MIN_SAMPLES: usize = 16_000 + 1_600;
         let padded;
@@ -218,6 +248,17 @@ impl Transcriber for WhisperTranscriber {
             .create_state()
             .map_err(|e| AsrError::Whisper(e.to_string()))?;
 
+        // whisper.cpp detects the language from the first 30 s only. Recordings often
+        // open with silence, which it reads as a random language (Welsh, Norwegian…) and
+        // then decodes the whole hour in it. Detect from the most active 30 s instead.
+        let language: Option<String> = match opts.language.as_deref() {
+            Some(code) => Some(code.to_string()),
+            None if audio.len() > DETECT_WINDOW => {
+                detect_language(&mut state, audio, threads as usize)
+            }
+            None => None,
+        };
+
         let strategy = match opts.beam_size {
             Some(b) if b > 1 => SamplingStrategy::BeamSearch {
                 beam_size: b as i32,
@@ -226,12 +267,8 @@ impl Transcriber for WhisperTranscriber {
             _ => SamplingStrategy::Greedy { best_of: 1 },
         };
         let mut params = FullParams::new(strategy);
-        params.set_n_threads(
-            opts.threads
-                .map(|t| t.max(1) as i32)
-                .unwrap_or_else(default_threads),
-        );
-        params.set_language(Some(opts.language.as_deref().unwrap_or("auto")));
+        params.set_n_threads(threads);
+        params.set_language(Some(language.as_deref().unwrap_or("auto")));
         if let Some(prompt) = opts
             .initial_prompt
             .as_deref()
@@ -284,7 +321,9 @@ impl Transcriber for WhisperTranscriber {
         }
         result.map_err(|e| AsrError::Whisper(e.to_string()))?;
 
-        let len_ms = samples.len() as u64 * 1000 / crate::TARGET_SAMPLE_RATE as u64;
+        let len_ms = original.len() as u64 * 1000 / crate::TARGET_SAMPLE_RATE as u64;
+        let start_of = |ms: u64| speech.as_ref().map_or(ms, |s| s.original_start_ms(ms));
+        let end_of = |ms: u64| speech.as_ref().map_or(ms, |s| s.original_ms(ms));
         let mut out = Vec::new();
         for seg in state.as_iter() {
             let text = seg
@@ -294,9 +333,9 @@ impl Transcriber for WhisperTranscriber {
                 continue;
             }
             // whisper timestamps are centiseconds.
-            let start_ms = (seg.start_timestamp().max(0) as u64 * 10).min(len_ms);
-            let end_ms =
-                (seg.end_timestamp().max(0) as u64 * 10).clamp(start_ms, len_ms.max(start_ms));
+            let start_ms = start_of(seg.start_timestamp().max(0) as u64 * 10).min(len_ms);
+            let end_ms = end_of(seg.end_timestamp().max(0) as u64 * 10)
+                .clamp(start_ms, len_ms.max(start_ms));
             out.push(Segment {
                 start_ms,
                 end_ms,
@@ -305,11 +344,86 @@ impl Transcriber for WhisperTranscriber {
                 speaker_id: None,
             });
         }
+        drop_repeat_loops(&mut out);
         if let Some(cb) = progress {
             cb(1.0);
         }
         Ok(out)
     }
+}
+
+/// 30 s at 16 kHz: whisper's detection window.
+const DETECT_WINDOW: usize = 30 * crate::TARGET_SAMPLE_RATE as usize;
+
+/// Language of the most active 30 s of `audio`, or `None` to let whisper decide.
+fn detect_language(
+    state: &mut whisper_rs::WhisperState,
+    audio: &[f32],
+    threads: usize,
+) -> Option<String> {
+    let start = busiest_window(audio, DETECT_WINDOW);
+    let window = &audio[start..(start + DETECT_WINDOW).min(audio.len())];
+    let detected = state
+        .pcm_to_mel(window, threads.max(1))
+        .and_then(|()| state.lang_detect(0, threads.max(1)));
+    match detected {
+        Ok((id, _)) => {
+            let code = whisper_rs::get_lang_str(id).map(str::to_owned);
+            tracing::info!(language = ?code, offset_s = start / crate::TARGET_SAMPLE_RATE as usize, "detected language");
+            code
+        }
+        Err(error) => {
+            tracing::warn!(%error, "language detection failed; whisper decides");
+            None
+        }
+    }
+}
+
+/// Start of the `window`-sample stretch with the most sound, in whole seconds. Sums
+/// per-second RMS (not energy) so one loud bang can't outweigh a minute of talk.
+fn busiest_window(audio: &[f32], window: usize) -> usize {
+    let second = crate::TARGET_SAMPLE_RATE as usize;
+    if audio.len() <= window {
+        return 0;
+    }
+    let rms: Vec<f32> = audio
+        .chunks(second)
+        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let span = window / second;
+    let last_start = (audio.len() - window) / second;
+    let mut sum: f32 = rms.iter().take(span).sum();
+    let (mut best, mut best_sum) = (0, sum);
+    for s in 1..=last_start {
+        sum += rms.get(s + span - 1).copied().unwrap_or(0.0) - rms[s - 1];
+        if sum > best_sum {
+            (best, best_sum) = (s, sum);
+        }
+    }
+    best * second
+}
+
+/// whisper sometimes gets stuck repeating one line ("Okay." every few seconds for an
+/// hour). Keep two in a row, drop the rest of the run.
+fn drop_repeat_loops(segments: &mut Vec<Segment>) {
+    fn key(text: &str) -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let mut run = 0usize;
+    let mut last = String::new();
+    segments.retain(|s| {
+        let k = key(&s.text);
+        if !k.is_empty() && k == last {
+            run += 1;
+        } else {
+            run = 1;
+            last = k;
+        }
+        run <= 2
+    });
 }
 
 #[cfg(test)]
@@ -321,6 +435,41 @@ mod tests {
         assert_eq!(short_clip_audio_ctx(16_000), 256); // floor
         assert_eq!(short_clip_audio_ctx(64_000), 264); // 4 s = 200 + margin
         assert_eq!(short_clip_audio_ctx(16_000 * 60), 1500); // capped at the full window
+    }
+
+    #[test]
+    fn busiest_window_skips_silent_openings() {
+        let sr = crate::TARGET_SAMPLE_RATE as usize;
+        // 60 s of silence, then 40 s of sound, then 20 s of silence.
+        let mut audio = vec![0.0f32; 60 * sr];
+        audio.extend(std::iter::repeat_n(0.3f32, 40 * sr));
+        audio.extend(std::iter::repeat_n(0.0f32, 20 * sr));
+        let start = busiest_window(&audio, DETECT_WINDOW);
+        assert!((60 * sr..=70 * sr).contains(&start), "start {start}");
+        // Short clips use the whole clip.
+        assert_eq!(busiest_window(&audio[..10 * sr], DETECT_WINDOW), 0);
+    }
+
+    #[test]
+    fn repeat_loops_keep_two() {
+        let seg = |t: &str| Segment {
+            start_ms: 0,
+            end_ms: 0,
+            text: t.into(),
+            track: Track::System,
+            speaker_id: None,
+        };
+        let mut s = vec![
+            seg("Okay."),
+            seg("okay"),
+            seg("Okay."),
+            seg("Okay!"),
+            seg("Next point."),
+            seg("Okay."),
+        ];
+        drop_repeat_loops(&mut s);
+        let texts: Vec<_> = s.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["Okay.", "okay", "Next point.", "Okay."]);
     }
 
     #[test]
@@ -465,5 +614,54 @@ mod tests {
         // reference to the closure.
         assert_eq!(seen.lock().unwrap().last(), Some(&1.0));
         assert_eq!(Arc::strong_count(&progress), 1);
+    }
+
+    /// Real VAD check: speech after a quiet opening keeps its original timestamps.
+    /// `MINUTAE_TEST_MODEL=… MINUTAE_TEST_VAD=…/ggml-silero.bin MINUTAE_TEST_SPEECH=a.wav
+    /// MINUTAE_TEST_SPEECH_2=b.wav cargo test -p minutae-asr -- --ignored real_vad`
+    #[test]
+    #[ignore]
+    fn real_vad_maps_times_back() {
+        let (Ok(model), Ok(vad), Ok(wav), Ok(wav2)) = (
+            std::env::var("MINUTAE_TEST_MODEL"),
+            std::env::var("MINUTAE_TEST_VAD"),
+            std::env::var("MINUTAE_TEST_SPEECH"),
+            std::env::var("MINUTAE_TEST_SPEECH_2"),
+        ) else {
+            return;
+        };
+        let speech = crate::read_wav_16k_mono(std::path::Path::new(&wav)).unwrap();
+        let speech2 = crate::read_wav_16k_mono(std::path::Path::new(&wav2)).unwrap();
+        // 20 s of silence, one utterance, 15 s of silence, another.
+        let mut audio = vec![0.0; 16_000 * 20];
+        audio.extend_from_slice(&speech);
+        let second = audio.len() + 16_000 * 15;
+        audio.resize(second, 0.0);
+        audio.extend_from_slice(&speech2);
+        let opts = TranscribeOptions {
+            language: Some("en".into()),
+            vad_model: Some(vad.into()),
+            ..Default::default()
+        };
+        let segs = WhisperTranscriber::new(model)
+            .transcribe_samples(&audio, Track::Mic, &opts, None)
+            .unwrap();
+        assert!(!segs.is_empty());
+        let second_ms = second as u64 / 16;
+        assert!(
+            segs[0].start_ms >= 19_000,
+            "first segment at {} ms",
+            segs[0].start_ms
+        );
+        assert!(
+            segs.iter().any(|s| s.start_ms >= second_ms - 1_000),
+            "no segment after the pause: {segs:?}"
+        );
+        assert!(
+            segs.iter()
+                .all(|s| s.start_ms < 20_000 + speech.len() as u64 / 16 + 500
+                    || s.start_ms >= second_ms - 1_000),
+            "segment inside the pause: {segs:?}"
+        );
     }
 }

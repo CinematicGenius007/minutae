@@ -149,6 +149,7 @@ fn main() -> Result<()> {
         gpu: args.provider != "cpu",
         speech_gate: false,
         shape: "tidy".into(),
+        vad_model: None,
     };
     let engine = format!(
         "sherpa-onnx parakeet-tdt-0.6b-v3-int8 ({}, {})",

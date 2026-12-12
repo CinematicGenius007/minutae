@@ -32,6 +32,7 @@
   line-height: var(--lh-body-sm);
   color: var(--muted);
 }
+.body { display: flex; flex-direction: column; gap: var(--s-5); margin-top: var(--s-6); }
 .actions { display: flex; justify-content: flex-end; align-items: center; gap: var(--s-6); margin-top: var(--s-7); }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } }

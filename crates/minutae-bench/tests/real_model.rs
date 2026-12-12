@@ -48,6 +48,7 @@ fn skips_synthetic_silence_with_real_model() {
             gpu: true,
             speech_gate: true,
             shape: "tidy".into(),
+            vad_model: None,
         },
         load_ms: None,
     };

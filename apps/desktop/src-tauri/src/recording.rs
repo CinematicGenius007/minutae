@@ -673,7 +673,7 @@ fn start_captions(
         Vec::new()
     });
     let opts = TranscribeOptions {
-        language: settings.language.clone(),
+        language: settings.transcription_language(),
         threads: Some(caption_threads()),
         ..Default::default()
     }

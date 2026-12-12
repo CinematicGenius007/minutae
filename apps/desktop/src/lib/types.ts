@@ -210,6 +210,16 @@ export interface Answer { text: string; sources: SearchHit[]; provider: string }
 
 export type Appearance = "system" | "light" | "dark";
 export type WhisperModel = "tiny" | "base" | "small" | "medium";
+
+/** Choices for `transcribe_again`. `null` follows Settings. */
+export interface TranscribeAgainOptions {
+  /** `null`: Settings' language; "auto": detect from speech; else an ISO 639-1 code. */
+  language: string | null;
+  /** `null`: Settings' model. Must be downloaded. */
+  model: WhisperModel | null;
+  /** `false` keeps the current summary and export. */
+  summarize: boolean;
+}
 export type Transport = "codexCli" | "grokCli" | "ollama" | "api";
 /** "auto": clean the mic track when the speakers can be heard in it (skipped with headphones). */
 export type EchoCancelMode = "auto" | "off";

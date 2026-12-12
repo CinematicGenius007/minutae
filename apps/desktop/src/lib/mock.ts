@@ -14,7 +14,7 @@
 //   ?audio=1           meetings have short silent audio tracks, so the player is enabled
 //   ?tape=ready|missing|deleted|unreadable   waveform fixtures (missing/unreadable affect system only)
 //   ?meetingDelete=blocked|partial   an external Markdown path or a late audio deletion error
-//   ?resummarize=failed|running   exercise rerun errors or keep the rerun in progress
+//   ?resummarize=failed|running   exercise rerun errors or keep the rerun (summary or transcript) in progress
 //   ?checklist=unchanged   checklist changes save but leave the Markdown file alone, with a notice
 //   ?discard=blocked|cleanupError  refuse the discard or simulate deferred cleanup
 //   ?captions=off      live captions turned off (also: noModel = no Whisper model; none = on, nothing said yet)
@@ -33,7 +33,7 @@
 
 import type {
   Answer, AppMatcher, AppSettings, DictationApp, DictationAppRule, DictationCapabilities, DictationShapeOptions, HudState, Shape, ShapeEdits, ShapePreset, CaptionLine, CaptionStatus, DayGroup, Dictation, ImportResult, LegacyScan, LegacySource, MeetingDetail,
-  ModelInfo, Permissions, ProviderStatus, RecordingState, SearchHit, ShortcutStatus, Track,
+  ModelInfo, Permissions, ProviderStatus, TranscribeAgainOptions, RecordingState, SearchHit, ShortcutStatus, Track,
   UpdateStatus, UsageMonth, ActionItem, ActionItemInput, MeetingContents, MeetingDeletion,
   MeetingPart, MeetingPartFailure, TrackWaveform, WaveformRange, ActionChangeResult,
   LexiconEntry, LexiconFilters, LexiconInput, LexiconState, LearnedLabel, DictationEditPreview, DictationEditResult,
@@ -495,6 +495,34 @@ function resummarize(d: MeetingDetail) {
   }, 700);
 }
 
+/** Transcript, speakers and (unless `summarize` is off) the summary are rebuilt; the meeting shows as processing meanwhile. */
+function retranscribe(d: MeetingDetail, options: TranscribeAgainOptions) {
+  const id = d.meeting.id;
+  if (d.meeting.status !== "done" && d.meeting.status !== "failed") throw new Error("Only finished meetings can be transcribed again.");
+  if (audioDeleted.has(id)) throw new Error("The recording was deleted, so it can't be transcribed again.");
+  if (d.progress) return;
+  const keep = { summary: d.summary, actionItems: d.actionItems, moments: d.moments };
+  const progress = { meetingId: id, stage: "transcribing", fraction: 0.1, etaSeconds: null } as const;
+  d.progress = progress;
+  d.meeting = { ...d.meeting, status: "processing", failure: null };
+  emit("job://progress", progress);
+  meetingChanged(id);
+  if (resummarizeMode === "running") return;
+  setTimeout(() => {
+    if (!d.progress || removedMeetings.has(id)) return;
+    const base = baseDetail(id);
+    d.progress = null;
+    d.meeting = { ...d.meeting, status: "done", failure: null };
+    d.segments = base.segments;
+    if (options.summarize) {
+      d.summary = base.summary;
+      if (!curation.has(id)) d.actionItems = base.actionItems;
+      d.moments = base.moments;
+    } else Object.assign(d, keep);
+    meetingChanged(id);
+  }, 900);
+}
+
 const dictationsMode = params.get("dictations");
 let dictationsFailedOnce = false;
 let dictations: Dictation[] = empty ? [] : [
@@ -926,6 +954,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       emit("meetings://changed", { meetingId: null });
       return r(undefined);
     case "summarize_again": resummarize(detail(args.id as string)); return r(undefined);
+    case "transcribe_again": retranscribe(detail(args.id as string), args.options as TranscribeAgainOptions); return r(undefined);
     case "recording_discard_info": {
       if (recording.meetingId !== args.id || recording.phase === "stopping") return fail("This meeting is no longer recording.");
       const lines = new Map(captionBacklog.filter((line) => line.meetingId === args.id).map((line) => [line.id, line]));
